@@ -89,7 +89,7 @@ function carryOver(data, held, before, seen) {
     const next = data.transactions.find(t => !before.has(t.id) && !t.locked && t.account_id === old.account_id && t.amount_cents === old.amount_cents &&
       merchantKey(t.name) === merchantKey(old.name) && Math.abs(new Date(t.date) - new Date(old.date)) <= 7 * DAY * 1000);
     if (!next) continue;
-    Object.assign(next, { category: old.category, locked: true }, old.other ? { other: old.other } : {}, old.splits ? { splits: old.splits } : {});
+    Object.assign(next, { category: old.category, locked: true }, old.other ? { other: old.other } : {}, old.splits ? { splits: old.splits } : {}, old.byOther ? { byOther: true } : {});
     data.transactions = data.transactions.filter(t => t.id !== old.id);
   }
 }

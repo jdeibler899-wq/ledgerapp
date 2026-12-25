@@ -197,3 +197,51 @@ test("a truck loan can be typed in with the truck", () => {
   core.actions.car(d, { name: "Old", account_id: "sf|y" });
   assert.deepEqual([d.accounts[0].type, d.accounts[0].balance_cents], ["auto", 100]);
 });
+
+test("a card someone else paid is neither yours nor expected from your accounts", () => {
+  const d = core.emptyData();
+  const chk = acct(d, {}), card = acct(d, { name: "Visa", type: "credit", balance: "500" });
+  const out = row(d, "o", chk, "2026-12-01", "Payment to Dana", 10000), back = row(d, "i", card, "2026-12-02", "PAYMENT THANK YOU", -10000, "Transfer");
+  core.matchPayments(d);
+  assert.equal(back.pair, "o");
+  core.actions.paidByOther(d, { id: "i", on: true });
+  core.matchPayments(d);
+  assert.deepEqual([back.pair, out.pair, back.byOther, back.category], [undefined, undefined, true, "Transfer"]);
+  const s = core.summary(d, "2026-12");
+  assert.deepEqual([s.income_cents, s.spent_cents], [0, 10000]);  // the payment from checking is yours again
+  core.actions.paidByOther(d, { id: "i", on: false });
+  assert.equal(back.pair, "o");
+  core.actions.otherPaid(d, { account: card, amount: "200", date: core.today() });
+  assert.equal(core.accounts(d).find(a => a.id === card).balance_cents, 30000);
+  d.accounts[1].linked = true;
+  assert.throws(() => core.actions.otherPaid(d, { account: card, amount: "1", date: core.today() }), /Connected/);
+});
+
+test("recurring bills are found, corrected and removed", () => {
+  const d = core.emptyData();
+  const add = (date, name, amount, category = "Subscriptions") => row(d, date + name, "cash", date, name, amount, category);
+  for (const m of ["09", "10", "11", "12"]) add(`2026-${m}-03`, "NETFLIX.COM 8812", m === "12" ? 1799 : 1549);
+  for (const [day, amount] of [["12-01", 3000], ["12-06", 9000], ["12-15", 4100], ["12-19", 1200]]) add("2026-" + day, "Grocery store", amount, "Groceries");
+  for (const m of ["03", "04", "05"]) add(`2026-${m}-10`, "Old gym", 2000);
+  let list = core.recurring(d, "2026-12-20");
+  assert.deepEqual(list.map(r => [r.match, r.every, r.cents, r.next, r.change]), [["netflix com", "month", 1799, "2027-01-03", 250]]);
+  core.actions.recurring(d, { name: "Netflix", match: "netflix com", amount: "17.99", every: "month", next: "2027-01-05" });
+  core.actions.recurring(d, { name: "Car insurance", amount: "600", every: "quarter", next: "2026-12-30" });
+  list = core.recurring(d, "2026-12-20");
+  assert.deepEqual(list.map(r => [r.name, r.next, r.monthly_cents]), [["Car insurance", "2026-12-30", 20000], ["Netflix", "2027-01-05", 1799]]);
+  core.actions.stopRecurring(d, { match: "netflix com" });
+  assert.equal(core.recurring(d, "2026-12-20").length, 1);
+  assert.equal(core.step("2026-01-31", "month"), "2026-02-28");
+});
+
+test("trends add up your share over a range", () => {
+  const d = core.emptyData();
+  row(d, "a", "cash", "2026-11-05", "Shop", 1000, "Shopping");
+  row(d, "b", "cash", "2026-12-07", "Shop 22", 3000, "Shopping");
+  row(d, "c", "cash", "2026-12-08", "Pay", -9000, "Income");
+  row(d, "e", "cash", "2026-12-09", "Theirs", 500, "Dining").other = "x";
+  const m = core.trends(d, "2026-11-01", "2026-12-31", "month");
+  assert.deepEqual(m.buckets.map(b => [b.start, b.spent, b.income]), [["2026-11-01", 1000, 0], ["2026-12-01", 3000, 9000]]);
+  assert.deepEqual([m.spent, m.categories, m.merchants[0].cents, m.merchants[0].count], [4000, { Shopping: 4000 }, 4000, 2]);
+  assert.equal(core.trends(d, "2026-12-01", "2026-12-13", "week").buckets.length, 2);
+});

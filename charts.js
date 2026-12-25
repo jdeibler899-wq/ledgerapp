@@ -25,5 +25,20 @@ export function lines(series, labels, title, ticks) {
     ${series.length > 1 ? `<div class="keys">${series.map(s => `<span><i class="${s.cls}"></i>${esc(s.name)}</span>`).join("")}</div>` : ""}`;
 }
 
+// Side-by-side columns over time, with the scale marked. A click picks a column.
+// items: {key, label, short, values[]}; series: {name, color}.
+export function columns(items, series, selected) {
+  const max = Math.max(1, ...items.flatMap(i => i.values)), every = Math.max(1, Math.ceil(items.length / 14));
+  return `<div class="colchart"><div class="scale"><span>${usd(max, false)}</span><span>${usd(max / 2, false)}</span><span>$0</span></div>
+    <div class="cols">${items.map((item, n) => `<button class="${item.key === selected ? "on" : ""}" data-bucket="${item.key}" aria-pressed="${item.key === selected}" aria-label="${esc(item.label)}" data-tip="${esc(item.label)}${series.map((s, i) => `\n${esc(s.name)} ${usd(item.values[i])}`).join("")}"><span>${series.map((s, i) => `<i style="height:${Math.max(0, item.values[i]) / max * 100}%;background:${s.color}"></i>`).join("")}</span><small>${n % every === 0 ? esc(item.short) : ""}</small></button>`).join("")}</div></div>
+    ${series.length > 1 ? `<div class="keys">${series.map(s => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join("")}</div>` : ""}`;
+}
+
+// A tiny column row for one category.
+export function spark(values, labels, color) {
+  const max = Math.max(1, ...values);
+  return `<span class="spark">${values.map((v, i) => `<span data-tip="${esc(labels[i])}\n${usd(v)}"><i style="height:${Math.max(0, v) / max * 100}%;background:${color}"></i></span>`).join("")}</span>`;
+}
+
 export const meter = (ratio, color, over) => `<div class="meter"><i style="width:${Math.min(100, Math.max(0, ratio * 100))}%;background:${over ? "var(--ink)" : color}"></i></div>`;
 export const goalRing = ratio => `<svg class="goal" viewBox="0 0 100 100" aria-hidden="true"><circle r="42" cx="50" cy="50" class="track"/><circle r="42" cx="50" cy="50" pathLength="100" class="fill" stroke-dasharray="${Math.min(100, ratio * 100)} 100" transform="rotate(-90 50 50)"/><text x="50" y="56" text-anchor="middle">${Math.floor(Math.min(1, ratio) * 100)}%</text></svg>`;

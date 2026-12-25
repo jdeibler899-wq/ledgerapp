@@ -6,6 +6,8 @@ encrypted with your passcode.
 
 ## Screens
 **Home** is a board of panels: "Arrange my board" moves, resizes and hides them, and the layout is saved with your data.
+**Recurring** lists bills and subscriptions it finds in your purchases; add, correct or remove any of them.
+**Trends** graphs income and spending over a range you pick; tap a column or a category to look inside.
 **Activity** is a table: sort by any column, filter by account or category, and tick rows to change many at once.
 
 ## Use it
@@ -22,7 +24,8 @@ left out of your spending, limits and graphs.
 
 **Payments:** a card payment is marked as a transfer on both sides, so it is not counted as spending. Connected
 balances are the bank's own figures. Loans and cards you type in go down as payments show up, dated after the day
-you entered the balance; interest is estimated from the rate.
+you entered the balance; interest is estimated from the rate. If someone else paid a card, tap "Someone else paid" on the
+payment (or on the Cards panel): it lowers what is owed without counting as your money.
 
 **A second device:** Accounts > Save a backup on the first, then Restore a backup on the second. Each device then
 gets bank data on its own. Edits (categories, goals, car values) do not sync; move them with a new backup.
