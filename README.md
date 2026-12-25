@@ -16,7 +16,7 @@ gets bank data on its own. Edits (categories, goals, car values) do not sync; mo
 On iPhone, use the installed app for your real data: it keeps storage separate from Safari.
 
 ## Code
-`docs/` is the whole site, served by GitHub Pages. `core.js` is the money math, `simplefin.js` the bank
+The site is the files in the top folder, served by GitHub Pages from `main`. `core.js` is the money math, `simplefin.js` the bank
 connection, `vault.js` encrypted storage, `app.js` the screens in the Ledger design. No build step, no packages.
 Fonts: IBM Plex Sans (Open Font License).
 

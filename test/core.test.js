@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import * as core from "../docs/core.js";
-import { claim, merge, refresh } from "../docs/simplefin.js";
-import * as vault from "../docs/vault.js";
+import * as core from "../core.js";
+import { claim, merge, refresh } from "../simplefin.js";
+import * as vault from "../vault.js";
 
 test("money is exact", () => {
   assert.deepEqual(["$1,234.50", "(4.50)", "0.1", "2.675", "", "-05.50"].map(core.cents), [123450, -450, 10, 268, 0, -550]);
