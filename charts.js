@@ -2,20 +2,6 @@
 export const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 export const usd = (c, cents = true) => (c < 0 ? "−$" : "$") + (Math.abs(c) / 100).toLocaleString("en-US", { minimumFractionDigits: cents ? 2 : 0, maximumFractionDigits: cents ? 2 : 0 });
 
-// slices: {label, value, color, key}. A click on a slice or its legend row carries data-pick.
-export function donut(slices, total, caption) {
-  const shown = slices.filter(s => s.value > 0), sum = shown.reduce((t, s) => t + s.value, 0) || 1;
-  let at = 0;
-  const arcs = shown.map(s => {
-    const len = s.value / sum * 100, gap = shown.length > 1 ? Math.min(0.7, len / 3) : 0;
-    const arc = `<circle class="arc" r="42" cx="50" cy="50" pathLength="100" stroke="${s.color}" stroke-dasharray="${len - gap} ${100 - len + gap}" stroke-dashoffset="${-at}" ${s.key ? `data-pick="${esc(s.key)}"` : ""} data-tip="${esc(s.label)}\n${usd(s.value)} · ${Math.round(len)}%"/>`;
-    at += len;
-    return arc;
-  }).join("");
-  return `<div class="donut"><div class="ring"><svg viewBox="0 0 100 100" role="img" aria-label="Spending by category"><g transform="rotate(-90 50 50)">${arcs || '<circle class="arc empty" r="42" cx="50" cy="50"/>'}</g></svg><div class="mid"><b>${usd(total, false)}</b><span>${esc(caption)}</span></div></div>
-    <div class="legend">${shown.map(s => `<button ${s.key ? `data-pick="${esc(s.key)}"` : "disabled"}><i style="background:${s.color}"></i><span>${esc(s.label)}</span><b>${usd(s.value, false)}</b></button>`).join("")}</div></div>`;
-}
-
 // months: {key, label, income, spent}. A click picks the month.
 export function monthBars(months, selected) {
   const max = Math.max(1, ...months.flatMap(m => [m.income, m.spent]));
