@@ -1,5 +1,11 @@
-"use strict";
+import * as core from "./core.js";
+import * as bank from "./simplefin.js";
+import * as vault from "./vault.js";
+import { sample } from "./sample.js";
+
 let S = null;
+let data = null, keys = null, demo = false;  // the decrypted data lives only in memory
+let view = "Overview";
 const ui = { month: null, q: "", cat: "", extra: 100, method: "avalanche", carExtra: 100 };
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -7,7 +13,7 @@ const usd = (c, cents = true) => (c < 0 ? "−$" : "$") + (Math.abs(c) / 100).to
 const dollars = c => (c === null || c === undefined ? "" : (c / 100).toFixed(2));
 const sum = (a, f) => a.reduce((t, x) => t + f(x), 0);
 const day = s => new Date(s + "T12:00:00");
-const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+const today = core.today;
 const fmtDay = s => day(s).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 const monthName = (m, o = { month: "long", year: "numeric" }) => day(m + "-01").toLocaleDateString("en-US", o);
 const DEBT = ["credit", "auto", "student", "loan"];
@@ -24,25 +30,77 @@ function toast(msg) {
 class Shown extends Error {}  // already explained to the person on screen
 window.addEventListener("unhandledrejection", e => { if (e.reason instanceof Shown) e.preventDefault(); });
 
-async function api(path, body) {
-  const r = await fetch("/api/" + path, body === undefined ? {} : { method: "POST", headers: { "X-Budget": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  const out = await r.json();
-  if (r.status === 401 && path !== "login") { showLogin(); throw new Shown("signed out"); }
-  if (!r.ok) { toast(out.error || "Something went wrong"); throw new Shown(out.error); }
-  return out;
-}
-const post = (name, body = {}) => api(name, body);
+const save = async () => { if (!demo) await vault.saveBox(await vault.seal(keys, data)); };
 
-function showLogin() {
+// The screens ask for things by name; the answers come from the data on this device.
+function read(path) {
+  const [name, query] = path.split("?"), q = new URLSearchParams(query);
+  const reads = {
+    accounts: () => [...data.accounts].sort((a, b) => a.type.localeCompare(b.type) || a.name.localeCompare(b.name)),
+    transactions: () => [...data.transactions].sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id)),
+    summary: () => core.summary(data, q.get("month")),
+    cars: () => core.cars(data),
+    goals: () => core.goals(data),
+    bills: () => core.bills(data),
+    categories: () => core.CATEGORIES,
+    networth: () => core.netWorth(data),
+    debts: () => core.debtPlan(data, q.get("type") || "student", core.cents(q.get("extra")), q.get("method") || "avalanche", q.get("account")),
+  };
+  return reads[name]();
+}
+const api = async path => read(path);
+async function post(name, body = {}) {
+  const before = structuredClone(data);
+  try {
+    const out = core.actions[name](data, body) || {};
+    await save();
+    return out;
+  } catch (e) {
+    data = before;
+    toast(e.message || "Something went wrong");
+    throw new Shown(e.message);
+  }
+}
+
+/* ---------- passcode ---------- */
+const gate = html => {
   S = null;
   $("#rail").hidden = true;
   $("#dlg").close();
-  $("#view").innerHTML = `<form class="panel login" data-form="login"><h1>My Budget</h1><label class="f">Password<input name="password" type="password" required autocomplete="current-password"></label><div class="actions"><button class="primary">Sign in</button></div></form>`;
+  $("#view").innerHTML = `<div class="panel login"><h1>My Budget</h1>${html}</div>`;
+};
+async function start() {
+  data = keys = null;
+  demo = false;
+  if (await vault.loadBox()) {
+    gate(`<form data-form="unlock"><label class="f">Passcode<input name="passcode" type="password" required autocomplete="current-password"></label><div class="actions"><button type="button" data-act="erase">Forgot it</button><button class="primary">Unlock</button></div></form>`);
+  } else {
+    gate(`<p class="sub">Your data stays on this device, locked with a passcode. Nobody can recover a forgotten passcode.</p>
+      <form data-form="create"><label class="f">New passcode (8 or more characters)<input name="passcode" type="password" required minlength="8" autocomplete="new-password"></label><label class="f">Same again<input name="again" type="password" required autocomplete="new-password"></label><div class="actions"><button class="primary">Start</button></div></form>
+      <div class="actions"><button data-act="restore">Restore a backup</button><button data-act="demo">Look around with sample data</button></div>`);
+  }
 }
+const forms = {
+  async create(f) {
+    if (f.passcode !== f.again) return toast("The two passcodes do not match.");
+    keys = await vault.deriveKey(f.passcode);
+    data = core.emptyData();
+    await save();
+    await load();
+  },
+  async unlock(f) {
+    let opened;
+    try { opened = await vault.open(f.passcode, await vault.loadBox()); }
+    catch (e) { return toast(e.message); }
+    ({ keys, data } = opened);
+    await load();
+    // Fetch fresh bank data when the app is opened, at most once an hour.
+    if (data.simplefin && Date.now() - (data.lastSync || 0) > 3600e3) await actions.sync();
+  },
+};
 
 async function load() {
-  const [accounts, transactions, cars, goals, bills, categories, worth] = await Promise.all(
-    ["accounts", "transactions", "cars", "goals", "bills", "categories", "networth"].map(p => api(p)));
+  const [accounts, transactions, cars, goals, bills, categories, worth] = ["accounts", "transactions", "cars", "goals", "bills", "categories", "networth"].map(read);
   S = { accounts, transactions, cars, goals, bills, categories, worth };
   const months = allMonths();
   if (!months.includes(ui.month)) ui.month = months[0];
@@ -107,7 +165,7 @@ const views = {
     return head("Transactions", `<button data-act="import">Import CSV</button> <button class="primary" data-act="addTx">Add transaction</button>`) + `<section class="panel">
       <div class="tools">${monthPicker()}<select id="cat" aria-label="Category"><option value="">All categories</option>${S.categories.map(c => `<option ${c === ui.cat ? "selected" : ""}>${c}</option>`).join("")}</select><input id="q" type="search" placeholder="Search" aria-label="Search" value="${esc(ui.q)}"></div>
       <div class="sub">${list.length} transactions, ${usd(spentIn(list))} spent</div>
-      <div class="scroll"><table><tr><th>Date</th><th>Description</th><th>Account</th><th>Category</th><th class="n">Amount</th><th></th></tr>
+      <div class="scroll"><table class="tx"><tr><th>Date</th><th>Description</th><th>Account</th><th>Category</th><th class="n">Amount</th><th></th></tr>
       ${list.map(t => `<tr><td class="n" style="text-align:left">${fmtDay(t.date)}</td><td>${esc(t.name)}${t.pending ? ' <span class="sub">pending</span>' : ""}</td><td class="sub">${esc(acct[t.account_id] || "Cash")}</td>
       <td><select data-tx="${esc(t.id)}" aria-label="Category">${S.categories.map(c => `<option ${c === t.category ? "selected" : ""}>${c}</option>`).join("")}</select></td>
       <td class="n ${t.category === "Income" ? "pos" : ""}">${t.amount_cents < 0 ? "+" + usd(-t.amount_cents) : usd(t.amount_cents)}</td><td><button class="link" data-act="del" data-kind="transaction" data-id="${esc(t.id)}" aria-label="Delete">✕</button></td></tr>`).join("")}</table></div></section>`;
@@ -150,7 +208,7 @@ const views = {
     <section class="panel c5"><h2>Payoff plan</h2><label class="f">Extra each month ($)<input type="number" min="0" id="extra" value="${ui.extra}"></label>
     <label class="f">Put the extra on<select id="method"><option value="avalanche" ${ui.method === "avalanche" ? "selected" : ""}>Highest rate first (costs least)</option><option value="snowball" ${ui.method === "snowball" ? "selected" : ""}>Smallest balance first (quicker wins)</option></select></label>
     ${base && fast ? `<div class="row"><span>Minimums, rolled forward</span><b>${payoffDate(base.months)}</b></div><div class="row"><span>With extra</span><b>${payoffDate(fast.months)}</b></div><div class="row"><span>Interest saved</span><b class="pos">${usd(base.interest_cents - fast.interest_cents)}</b></div>` : `<p class="sub">Add a rate and a payment to each loan.</p>`}
-    <p class="sub">Estimates assume fixed rates and standard payments, not income-driven or forgiveness plans.</p></section></div>` : `<section class="panel">No student loans yet. Link your servicer or add one by hand.</section>`);
+    <p class="sub">Estimates assume fixed rates and standard payments, not income-driven or forgiveness plans.</p></section></div>` : `<section class="panel">No student loans yet. Connect your servicer or add one by hand.</section>`);
   },
 
   async Goals() {
@@ -160,18 +218,20 @@ const views = {
   },
 
   async Accounts() {
-    return head("Accounts", `<button data-act="editAccount">Add by hand</button> <button data-act="link" data-kind="loan">Link a loan servicer</button> <button class="primary" data-act="link" data-kind="bank">Link a bank or card</button>`) + `<section class="panel"><div class="scroll"><table><tr><th>Account</th><th>Type</th><th class="n">Balance</th><th></th></tr>${S.accounts.map(a => `<tr><td>${esc(a.name)}<div class="sub">${esc(a.institution)}${a.item_id ? ", linked" : ""}</div></td><td>${TYPES[a.type] || esc(a.type)}</td><td class="n">${DEBT.includes(a.type) ? "owe " : ""}${usd(a.balance_cents)}</td><td class="n"><button class="link" data-act="editAccount" data-id="${esc(a.id)}">Edit</button>${a.item_id ? "" : `<button class="link" data-act="del" data-kind="account" data-id="${esc(a.id)}">Delete</button>`}</td></tr>`).join("")}</table></div>
-    <div class="actions"><button data-act="sync">Update linked accounts</button></div></section>`;
+    const linked = !!data.simplefin;
+    return head("Accounts", `<button data-act="editAccount">Add by hand</button> <button class="primary" data-act="${linked ? "sync" : "connect"}">${linked ? "Refresh bank data" : "Connect banks"}</button>`) + `<section class="panel"><div class="scroll"><table class="acct"><tr><th>Account</th><th>Type</th><th class="n">Balance</th><th></th></tr>${S.accounts.map(a => `<tr><td>${esc(a.name)}<div class="sub">${esc(a.institution)}${a.linked ? ", linked" : ""}</div></td><td>${TYPES[a.type] || esc(a.type)}</td><td class="n">${DEBT.includes(a.type) ? "owe " : ""}${usd(a.balance_cents)}</td><td class="n"><button class="link" data-act="editAccount" data-id="${esc(a.id)}">Edit</button><button class="link" data-act="del" data-kind="account" data-id="${esc(a.id)}">Delete</button></td></tr>`).join("")}</table></div>
+    <p class="sub">${linked ? (data.lastSync ? "Last refreshed " + esc(new Date(data.lastSync).toLocaleString("en-US")) : "Not refreshed yet") + `. ${bank.requestsLeft(data)} bank requests left today. Check each new account's type, and add loan rates and due dates with Edit.` : "No bank connection yet."}</p></section>
+    <section class="panel" style="margin-top:12px"><h2>This device</h2><p class="sub">A backup is a locked file that opens with your passcode. It carries your bank connection, so it also sets up your other devices. Restoring replaces what is on that device.</p><div class="actions">${linked ? `<button data-act="disconnect">Disconnect banks</button>` : ""}<button data-act="restore">Restore a backup</button><button data-act="backup">Save a backup</button><button data-act="erase">Erase this device</button></div></section>`;
   },
 };
 
 let drawing = 0;
 async function render() {
   if (!S) return;
-  const wanted = decodeURIComponent(location.hash.slice(1)), name = Object.hasOwn(views, wanted) ? wanted : "Overview";
-  $("#nav").innerHTML = Object.keys(views).map(v => `<a href="#${encodeURIComponent(v)}" class="${v === name ? "on" : ""}">${v}</a>`).join("");
+  const name = view;
+  $("#nav").innerHTML = Object.keys(views).map(v => `<button class="${v === name ? "on" : ""}" data-view="${v}">${v}</button>`).join("");
   const mine = ++drawing, html = await views[name]();
-  if (mine === drawing && S) $("#view").innerHTML = html;  // ignore a slower, older draw
+  if (mine === drawing && S) $("#view").innerHTML = (demo ? `<div class="banner"><b>Sample data.</b> Every number here is made up and nothing is saved.</div>` : "") + html;  // ignore a slower, older draw
 }
 
 /* ---------- forms ---------- */
@@ -184,7 +244,8 @@ function dialog(title, fields, onSave) {
   d.querySelector("form").onsubmit = async e => {
     e.preventDefault();
     const form = Object.fromEntries(new FormData(e.target));
-    await onSave(form, e.target);
+    try { await onSave(form, e.target); }
+    catch (err) { if (!(err instanceof Shown)) toast(err.message); return; }
     d.close();
     await load();
   };
@@ -230,35 +291,70 @@ const actions = {
     await load();
   },
   async sync() {
-    toast("Updating…");
-    const out = await post("sync");
-    toast(out.errors.length ? out.errors.join("; ") : "Up to date");
+    if (!data.simplefin) return;
+    toast("Getting bank data…");
+    // refresh() changes the data only after every reply has arrived, so edits made meanwhile are kept.
+    const mine = data;
+    let errors;
+    try { errors = await bank.refresh(mine); }
+    catch (e) {
+      if (data !== mine) return;
+      await save();  // requests already made still count toward the daily limit
+      return toast(navigator.onLine ? e.message : "You are offline. Showing saved data.");
+    }
+    if (data !== mine) return toast("Something changed while refreshing. Refresh again.");
+    await save();
+    await load();
+    toast(errors.length ? errors.join("; ") : "Up to date");
+  },
+  connect() {
+    if (demo) return toast("Banks cannot be connected while looking at sample data.");
+    dialog("Connect banks", `<ol><li>Sign up at <a href="https://beta-bridge.simplefin.org" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">SimpleFIN Bridge</a> ($15 a year) and add your banks there.</li><li>There, create a setup token for this app and copy it.</li><li>Paste it below. It works only once.</li></ol><label class="f">Setup token<input name="token" required autocomplete="off" spellcheck="false"></label>`,
+      async f => {
+        data.simplefin = await bank.claim(f.token);
+        await save();  // the token is spent, so keep the link before doing anything else
+        await actions.sync();
+      });
+  },
+  async disconnect() {
+    if (!confirm("Remove the bank connection from this device? Saved transactions stay.")) return;
+    data.simplefin = null;
+    await save();
     await load();
   },
-  async link(el) {
-    const { url, link_token } = await post("link/start", { kind: el.dataset.kind });
-    if (!url.startsWith("https://")) return;
-    const d = $("#dlg");
-    d.innerHTML = `<form><h2>Link through Plaid</h2><p>Sign in to your bank on Plaid's page. Your bank password never reaches this app.</p><p><a href="${esc(url)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">Open Plaid's sign-in page</a></p><div class="actions"><button type="button" data-close>Cancel</button><button class="primary">I have finished</button></div></form>`;
-    d.querySelector("[data-close]").onclick = () => d.close();
-    d.querySelector("form").onsubmit = async e => {
-      e.preventDefault();
-      toast("Checking…");
-      const out = await post("link/finish", { link_token });
-      if (!out.linked.length) return toast("Plaid has not finished yet. Complete the sign-in, then try again.");
-      d.close();
-      toast(out.errors.length ? out.errors.join("; ") : "Linked " + out.linked.join(", "));
-      await load();
-    };
-    d.showModal();
+  async backup() {
+    if (demo) return toast("Sample data cannot be backed up.");
+    const url = URL.createObjectURL(new Blob([JSON.stringify(await vault.seal(keys, data))], { type: "application/json" }));
+    const a = Object.assign(document.createElement("a"), { href: url, download: `ledger-backup-${today()}.json` });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   },
-  async logout() {
-    await post("logout");
-    location.reload();
+  restore() {
+    dialog("Restore a backup", `<label class="f">Backup file<input type="file" name="file" accept=".json,application/json" required></label><label class="f">Passcode of that backup<input name="passcode" type="password" required></label>`,
+      async (f, form) => {
+        const box = JSON.parse(await form.file.files[0].text());
+        const opened = await vault.open(f.passcode, box);
+        await vault.saveBox(box);
+        ({ keys, data } = opened);
+        demo = false;
+      });
   },
+  async erase() {
+    if (!confirm("Erase everything saved on this device? Without a backup it cannot be brought back.")) return;
+    await vault.eraseBox();
+    await start();
+  },
+  async demo() {
+    demo = true;
+    data = sample();
+    await load();
+  },
+  async lock() { await start(); },
 };
 
 document.addEventListener("click", e => {
+  const tab = e.target.closest("[data-view]");
+  if (tab) { view = tab.dataset.view; return render(); }
   const el = e.target.closest("[data-act]");
   if (el) actions[el.dataset.act](el);
 });
@@ -286,10 +382,20 @@ document.addEventListener("input", async e => {
   q.setSelectionRange(q.value.length, q.value.length);
 });
 document.addEventListener("submit", async e => {
-  if (e.target.dataset.form !== "login") return;
+  const handler = forms[e.target.dataset.form];
+  if (!handler) return;
   e.preventDefault();
-  await post("login", Object.fromEntries(new FormData(e.target)));
-  await load();
+  const button = e.target.querySelector("button.primary");
+  button.disabled = true;  // unlocking takes a moment on purpose
+  try { await handler(Object.fromEntries(new FormData(e.target))); }
+  finally { button.disabled = false; }
 });
-window.addEventListener("hashchange", render);
-load().catch(() => {});
+
+// Lock after ten minutes in the background.
+let hidden = 0;
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) hidden = Date.now();
+  else if (hidden && data && !demo && Date.now() - hidden > 600e3) start();
+});
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+start();

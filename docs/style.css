@@ -1,7 +1,7 @@
 /* Ledger design system: dense, flat and calm. Tokens below mirror Ledger's tokens.json. */
-@font-face{font-family:"IBM Plex Sans";font-weight:400;font-display:swap;src:url(/fonts/ibm-plex-sans-latin-400-normal.woff2) format("woff2")}
-@font-face{font-family:"IBM Plex Sans";font-weight:500;font-display:swap;src:url(/fonts/ibm-plex-sans-latin-500-normal.woff2) format("woff2")}
-@font-face{font-family:"IBM Plex Sans";font-weight:600;font-display:swap;src:url(/fonts/ibm-plex-sans-latin-600-normal.woff2) format("woff2")}
+@font-face{font-family:"IBM Plex Sans";font-weight:400;font-display:swap;src:url(fonts/ibm-plex-sans-latin-400-normal.woff2) format("woff2")}
+@font-face{font-family:"IBM Plex Sans";font-weight:500;font-display:swap;src:url(fonts/ibm-plex-sans-latin-500-normal.woff2) format("woff2")}
+@font-face{font-family:"IBM Plex Sans";font-weight:600;font-display:swap;src:url(fonts/ibm-plex-sans-latin-600-normal.woff2) format("woff2")}
 :root{--bg:#f3f5f8;--panel:#fff;--ink:#14213d;--muted:#5b6478;--line:#dde2ea;--accent:#0f7a55;--rail:#14213d;
   --sans:"IBM Plex Sans",system-ui,sans-serif;--space-2:8px;--space-3:12px;--radius-sm:4px;--radius-md:6px;color-scheme:light}
 @media (prefers-color-scheme:dark){:root{--bg:#0c1220;--panel:#131b2e;--ink:#e8ecf5;--muted:#9aa5bd;--line:#253049;--accent:#3fbf8f;--rail:#090e1a;color-scheme:dark}}
@@ -10,9 +10,9 @@
 body{margin:0;background:var(--bg);color:var(--ink);font:400 13px/19px var(--sans);font-variant-numeric:tabular-nums;display:flex;min-height:100vh}
 #rail{width:192px;flex:none;background:var(--rail);color:#fff;padding:var(--space-3) var(--space-2);display:flex;flex-direction:column}
 .brand{font-weight:600;font-size:15px;padding:4px var(--space-2) var(--space-3)}
-#nav a{display:block;padding:6px var(--space-2);border-radius:var(--radius-sm);color:#fff;opacity:.72;text-decoration:none;font-weight:500}
-#nav a.on{opacity:1;background:rgba(255,255,255,.12)}
-#signout{margin-top:auto;background:none;border-color:rgba(255,255,255,.3);color:#fff}
+#nav button{display:block;width:100%;text-align:left;background:none;border:0;padding:6px var(--space-2);border-radius:var(--radius-sm);color:#fff;opacity:.72;text-decoration:none;font-weight:500}
+#nav button.on{opacity:1;background:rgba(255,255,255,.12)}
+#lock{margin-top:auto;background:none;border-color:rgba(255,255,255,.3);color:#fff}
 main{flex:1;min-width:0;padding:var(--space-3);max-width:1280px}
 .head{display:flex;justify-content:space-between;align-items:center;gap:var(--space-2);flex-wrap:wrap;margin-bottom:var(--space-3);min-height:32px}
 h1{font-size:17px;line-height:24px;font-weight:600;margin:0}
@@ -59,4 +59,23 @@ svg{width:100%;height:auto;display:block}
 svg text{fill:var(--muted);font-size:11px}
 .key{display:inline-block;width:8px;height:8px;margin:0 4px 0 0}
 @media (max-width:900px){.panel,.stack,.c4,.c5,.c7,.c8{grid-column:span 12}.figures{grid-template-columns:repeat(2,1fr)}.figure:nth-child(3){border-left:0}.figure:nth-child(n+3){border-top:1px solid var(--line)}}
-@media (max-width:640px){body{display:block}#rail{width:auto;flex-direction:row;flex-wrap:wrap;align-items:center;gap:4px}#nav{display:flex;flex-wrap:wrap;order:3;width:100%}.brand{padding:0 var(--space-2);flex:1}#signout{margin:0}}
+@media (max-width:640px){body{display:block}#rail{width:auto;flex-direction:row;flex-wrap:wrap;align-items:center;gap:4px}#nav{display:flex;flex-wrap:wrap;order:3;width:100%}.brand{padding:0 var(--space-2);flex:1}#lock{margin:0}}
+.banner{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius-md);padding:8px 12px;margin-bottom:var(--space-3)}
+ol{padding-left:18px}
+body{padding-bottom:env(safe-area-inset-bottom)}
+#rail{padding-top:max(12px,env(safe-area-inset-top))}
+@media (max-width:640px){#nav button{width:auto}input,select{font-size:16px!important}}
+
+/* On a phone each row stacks so the amount stays on screen. */
+@media (max-width: 600px) {
+  table.tx, table.acct { display: block; }
+  .tx tbody, .acct tbody { display: block; }
+  .tx tr, .acct tr { display: grid; align-items: center; column-gap: 8px; border-bottom: 1px solid var(--line); padding: 6px 0; }
+  .tx tr:first-child, .acct tr:first-child { display: none; }
+  .tx td, .acct td { display: block; border: 0; padding: 2px 0; text-align: left !important; }
+  .tx tr { grid-template-columns: 1fr auto auto; grid-template-areas: "name amount del" "date cat cat"; }
+  .tx td:nth-child(1) { grid-area: date; } .tx td:nth-child(2) { grid-area: name; } .tx td:nth-child(3) { display: none; }
+  .tx td:nth-child(4) { grid-area: cat; justify-self: end; } .tx td:nth-child(5) { grid-area: amount; } .tx td:nth-child(6) { grid-area: del; }
+  .acct tr { grid-template-columns: 1fr auto; grid-template-areas: "name balance" "type actions"; }
+  .acct td:nth-child(1) { grid-area: name; } .acct td:nth-child(2) { grid-area: type; } .acct td:nth-child(3) { grid-area: balance; } .acct td:nth-child(4) { grid-area: actions; justify-self: end; }
+}
