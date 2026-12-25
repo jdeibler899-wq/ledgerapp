@@ -88,11 +88,13 @@ const forms = {
 
 async function load() {
   core.upgrade(data);
+  core.matchPayments(data);
   S = {
-    accounts: [...data.accounts].sort((a, b) => a.type.localeCompare(b.type) || a.name.localeCompare(b.name)),
+    accounts: core.accounts(data).sort((a, b) => a.type.localeCompare(b.type) || a.name.localeCompare(b.name)),
     transactions: [...data.transactions].sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id)),
     cars: core.cars(data), goals: core.goals(data), bills: core.bills(data), categories: core.categoryNames(data), worth: core.netWorth(data),
   };
+  S.transactions.sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
   const months = allMonths();
   if (!months.includes(ui.month)) ui.month = months[0];
   if (!S.categories.includes(ui.cat)) ui.cat = "";
@@ -137,7 +139,8 @@ function txRow(t) {
   const acct = S.accounts.find(a => a.id === t.account_id)?.name || "Cash";
   const mine = core.mineCents(t), shared = mine !== t.amount_cents;
   const money = c => (c < 0 ? "+" + usd(-c) : usd(c));
-  const tag = t.other ? `<em class="tag">Not mine · ${esc(t.other)}</em>` : t.splits ? `<em class="tag">Split</em>` : "";
+  const paid = t.pays && S.accounts.find(a => a.id === t.pays);
+  const tag = paid ? `<em class="tag">Pays ${esc(paid.name)}</em>` : t.pair ? `<em class="tag">Card payment</em>` : t.other ? `<em class="tag">Not mine</em>` : t.splits ? `<em class="tag">Split</em>` : "";
   return `<li class="tx ${t.other ? "theirs" : ""}" data-tx="${esc(t.id)}">
     <button class="who" data-act="quick" data-id="${esc(t.id)}"><i style="background:${colorOf(t.category)}">${esc(t.name.trim().charAt(0).toUpperCase())}</i><span><b>${esc(t.name)}</b><small>${esc(acct)}${t.pending ? " · pending" : ""} ${tag}</small></span></button>
     <button class="pill" data-act="quick" data-id="${esc(t.id)}" style="--c:${colorOf(t.category)}">${esc(t.category)}</button>
@@ -161,7 +164,7 @@ const views = {
         ${lines([{ name: "This month", values: mine, cls: "main" }, ...(before.spent_cents ? [{ name: earlier, values: last, cls: "ghost" }] : [])], labels, "Spending day by day", ["1", "8", "15", "22", "31"])}</section>
       <div class="s4 column">${tile("Left over", usd(s.left_cents, false), `${usd(s.income_cents, false)} came in`, s.left_cents > 0 ? "pos" : "")}
         ${tile("Net worth", usd(w.net_cents, false), `${usd(w.assets_cents, false)} owned · ${usd(w.debts_cents, false)} owed`)}
-        ${tile("Others on your card", usd(sum(others, o => o[1]), false), others.length ? others.map(([who, v]) => `${esc(who)} ${usd(v, false)}`).join(" · ") : "Not counted in your spending")}</div>
+        ${tile("Others on your card", usd(sum(others, o => o[1]), false), "Not counted in your spending")}</div>
       <section class="card s6"><h2>Where it went <span>tap to see the purchases</span></h2>${slices.length ? donut(slices, s.spent_cents, "spent") : `<p class="sub">No spending recorded yet.</p>`}</section>
       <section class="card s6"><h2>Month by month <span>tap a month</span></h2>${monthBars(months.map(m => ({ key: m.key, label: monthName(m.key, { month: "short" }), income: m.income_cents, spent: m.spent_cents })), ui.month)}</section>
       <section class="card s6"><h2>Limits</h2>${limits.map(c => limitRow(c.category, c.spent_cents, c.budget_cents)).join("") || `<p class="sub">Set monthly limits under Categories.</p>`}</section>
@@ -224,7 +227,7 @@ const views = {
 
   Accounts() {
     const linked = !!data.simplefin;
-    return head("Accounts", `<button data-act="editAccount">Add by hand</button> <button class="primary" data-act="${linked ? "sync" : "connect"}">${linked ? "Refresh bank data" : "Connect banks"}</button>`) + `<section class="card"><div class="scroll"><table class="acct"><tr><th>Account</th><th>Type</th><th class="n">Balance</th><th></th></tr>${S.accounts.map(a => `<tr><td>${esc(a.name)}<div class="sub">${esc(a.institution)}${a.linked ? ", linked" : ""}</div></td><td>${TYPES[a.type] || esc(a.type)}</td><td class="n">${DEBT.includes(a.type) ? "owe " : ""}${usd(a.balance_cents)}</td><td class="n"><button class="link" data-act="editAccount" data-id="${esc(a.id)}">Edit</button><button class="link" data-act="del" data-kind="account" data-id="${esc(a.id)}">Delete</button></td></tr>`).join("")}</table></div>
+    return head("Accounts", `<button data-act="editAccount">Add by hand</button> <button class="primary" data-act="${linked ? "sync" : "connect"}">${linked ? "Refresh bank data" : "Connect banks"}</button>`) + `<section class="card"><div class="scroll"><table class="acct"><tr><th>Account</th><th>Type</th><th class="n">Balance</th><th></th></tr>${S.accounts.map(a => `<tr><td>${esc(a.name)}<div class="sub">${esc(a.institution)}${a.linked ? `, connected${a.balance_date ? `, bank balance as of ${fmtDay(a.balance_date, { month: "short", day: "numeric" })}` : ""}` : a.moved ? ", estimated from payments" : ""}</div></td><td>${TYPES[a.type] || esc(a.type)}</td><td class="n">${DEBT.includes(a.type) ? "owe " : ""}${usd(a.balance_cents)}</td><td class="n"><button class="link" data-act="editAccount" data-id="${esc(a.id)}">Edit</button><button class="link" data-act="del" data-kind="account" data-id="${esc(a.id)}">Delete</button></td></tr>`).join("")}</table></div>
     <p class="sub">${linked ? (data.lastSync ? "Last refreshed " + esc(new Date(data.lastSync).toLocaleString("en-US")) : "Not refreshed yet") + `. ${bank.requestsLeft(data)} bank requests left today. Check each new account's type, and add loan rates and due dates with Edit.` : "No bank connection yet."}</p></section>
     <section class="card"><h2>This device</h2><p class="sub">A backup is a locked file that opens with your passcode. It carries your bank connection, so it also sets up your other devices. Restoring replaces what is on that device.</p><div class="actions">${linked ? `<button data-act="disconnect">Disconnect banks</button>` : ""}<button data-act="restore">Restore a backup</button><button data-act="backup">Save a backup</button><button data-act="erase">Erase this device</button></div></section>`;
   },
@@ -273,6 +276,13 @@ function popup(html) {
   }
 }
 const closePop = () => $("#pop").close();
+// Money leaving your bank can be pointed at a loan or card you typed in, so its balance goes down.
+function payChips(t) {
+  const debts = S.accounts.filter(a => !a.linked && core.DEBT.includes(a.type));
+  const from = t.account_id === "cash" || S.accounts.some(a => a.id === t.account_id && !core.DEBT.includes(a.type));
+  if (t.amount_cents <= 0 || !from || !debts.length) return "";
+  return `<p class="sub">This was a payment to:</p><div class="chips wrap">${debts.map(a => `<button class="chip ${t.pays === a.id ? "on" : ""}" data-pop="pays" data-id="${esc(t.id)}" data-account="${t.pays === a.id ? "" : esc(a.id)}">${esc(a.name)}</button>`).join("")}</div>`;
+}
 function quickMenu(id) {
   const t = data.transactions.find(x => x.id === id);
   if (!t) return closePop();
@@ -280,19 +290,15 @@ function quickMenu(id) {
   popup(`<div class="pophead"><div><b>${esc(t.name)}</b><small>${fmtDay(t.date)} · ${usd(t.amount_cents)}</small></div><button class="x" data-pop="close" aria-label="Close">✕</button></div>
     <div class="chips wrap">${S.categories.map(c => `<button class="chip ${c === t.category ? "on" : ""}" data-pop="cat" data-id="${esc(id)}" data-cat="${esc(c)}"><i style="background:${colorOf(c)}"></i>${esc(c)}</button>`).join("")}<button class="chip add" data-pop="newcat" data-id="${esc(id)}">+ New</button></div>
     <label class="check"><input type="checkbox" id="remember" checked> Always do this for <input id="match" value="${esc(core.merchantKey(t.name))}" aria-label="Merchant words to match" autocomplete="off"></label>
+    ${payChips(t)}
     <div class="popbtns">${t.amount_cents > 0 ? (t.other ? `<button data-pop="mine" data-id="${esc(id)}">It was mine</button>` : `<button data-pop="theirs" data-id="${esc(id)}">Someone else bought this</button>`) + `<button data-pop="split" data-id="${esc(id)}">${t.splits ? "Change split" : "Split"}</button>` : ""}<button class="danger" data-pop="delete" data-id="${esc(id)}">Delete</button></div>
-    ${t.other ? `<p class="sub">${esc(t.other)}'s purchase. It does not count in your spending.</p>` : t.splits ? `<p class="sub">Your share is ${usd(core.mineCents(t))}.</p>` : ""}`);
-}
-function personPicker(id) {
-  popup(`<div class="pophead"><b>Who bought it?</b><button class="x" data-pop="back" data-id="${esc(id)}" aria-label="Back">✕</button></div>
-    <div class="chips wrap">${data.people.filter(p => p !== "Someone else").map(p => `<button class="chip" data-pop="who" data-id="${esc(id)}" data-who="${esc(p)}">${esc(p)}</button>`).join("")}<button class="chip" data-pop="who" data-id="${esc(id)}" data-who="">Someone else</button></div>
-    <form data-pop-form="who" data-id="${esc(id)}" class="inline"><input name="who" placeholder="Or type a name" maxlength="40" autocomplete="off" required><button class="primary">Save</button></form>`);
+    ${t.other ? `<p class="sub">Someone else's purchase. It does not count in your spending.</p>` : t.splits ? `<p class="sub">Your share is ${usd(core.mineCents(t))}.</p>` : ""}`);
 }
 function splitEditor(id) {
   const t = data.transactions.find(x => x.id === id), total = Math.abs(t.amount_cents);
-  const kinds = [["who:", "Someone else (not mine)"], ...data.people.filter(p => p !== "Someone else").map(p => ["who:" + p, p + " (not mine)"]), ...S.categories.filter(core.spending).map(c => ["cat:" + c, "Mine: " + c])];
+  const kinds = [["who:", "Someone else (not mine)"], ...S.categories.filter(core.spending).map(c => ["cat:" + c, "Mine: " + c])];
   const line = (p = {}) => {
-    const value = p.who != null ? "who:" + (p.who === "Someone else" ? "" : p.who) : p.category ? "cat:" + p.category : "who:";
+    const value = p.who != null ? "who:" : p.category ? "cat:" + p.category : "who:";
     return `<div class="part"><input name="amount" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0.00" value="${p.cents ? dollars(p.cents) : ""}" aria-label="Amount"><select name="kind" aria-label="Whose">${kinds.map(([v, l]) => `<option value="${esc(v)}" ${v === value ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></div>`;
   };
   popup(`<div class="pophead"><div><b>Split ${usd(total)}</b><small>${esc(t.name)}</small></div><button class="x" data-pop="back" data-id="${esc(id)}" aria-label="Back">✕</button></div>
@@ -313,7 +319,6 @@ async function popClick(el) {
   const { pop: what, id } = el.dataset;
   if (what === "close") return closePop();
   if (what === "back") return quickMenu(id);
-  if (what === "theirs") return personPicker(id);
   if (what === "split") return splitEditor(id);
   if (what === "addpart") {
     const row = $("#parts .part").cloneNode(true);
@@ -334,8 +339,11 @@ async function popClick(el) {
     const category = el.dataset.cat;
     const out = await post("categorize", { id, category, remember: $("#remember").checked, match: $("#match").value });
     toast(out.match ? `${out.match} is now ${category}${out.changed ? `, ${out.changed} more moved too` : ""}` : `Moved to ${category}`);
-  } else if (what === "who" || what === "mine") {
-    await post("owner", { id, who: what === "mine" ? null : el.dataset.who });
+  } else if (what === "theirs" || what === "mine") {
+    await post("owner", { id, who: what === "mine" ? null : "" });
+    toast(what === "mine" ? "Counted as yours" : "Marked not yours");
+  } else if (what === "pays") {
+    await post("pays", { id, account: el.dataset.account });
   } else if (what === "delete") {
     if (!confirm("Delete this transaction?")) return;
     await post("delete", { kind: "transaction", id });
@@ -348,8 +356,7 @@ document.addEventListener("submit", async e => {
   if (!kind) return;
   e.preventDefault();
   const id = e.target.dataset.id;
-  if (kind === "who") await post("owner", { id, who: e.target.elements.who.value });
-  else {
+  if (kind === "split") {
     const parts = [...e.target.querySelectorAll(".part")].map(p => {
       const pick = p.querySelector("select").value, value = pick.slice(4);
       return { amount: p.querySelector("input").value, ...(pick.startsWith("who:") ? { who: value } : { category: value }) };
@@ -361,7 +368,7 @@ document.addEventListener("submit", async e => {
 });
 
 /* ---------- forms ---------- */
-const field = (label, name, value = "", type = "text", extra = "") => `<label class="f">${label}<input name="${name}" type="${type}" value="${esc(value)}" ${type === "number" ? 'step="0.01"' : ""} ${extra}></label>`;
+const field = (label, name, value = "", type = "text", extra = "") => `<label class="f">${label}<input name="${name}" type="${type}" value="${esc(value)}" ${type === "number" ? `step="${name === "apr" ? "any" : "0.01"}"` : ""} ${extra}></label>`;
 const select = (label, name, options, value) => `<label class="f">${label}<select name="${name}">${options.map(([v, t]) => `<option value="${esc(v)}" ${v === value ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>`;
 function dialog(title, fields, onSave) {
   const d = $("#dlg");
@@ -377,6 +384,17 @@ function dialog(title, fields, onSave) {
   };
   d.showModal();
 }
+// Car loans first; any other connected account can be picked if the bank's type was guessed wrong.
+function carLoans() {
+  const likely = a => a.type === "auto" || a.type === "loan", other = a => a.linked && !likely(a) && a.type !== "student";
+  return [["", "No loan"], ["new", "Type in the loan now"], ...S.accounts.filter(likely).map(a => [a.id, a.name]), ...S.accounts.filter(other).map(a => [a.id, `${a.name} (now ${TYPES[a.type]})`])];
+}
+document.addEventListener("change", e => {
+  if (e.target.name !== "account_id" || !$("#newloan")) return;
+  const on = e.target.value === "new";
+  $("#newloan").hidden = !on;
+  $("#newloan [name=loanBalance]").required = on;
+});
 const accountOptions = () => [["cash", "Cash"], ...S.accounts.filter(a => !["auto", "student", "loan"].includes(a.type)).map(a => [a.id, a.name])];
 
 const actions = {
@@ -396,15 +414,17 @@ const actions = {
   editAccount(el) {
     const a = S.accounts.find(x => x.id === el.dataset.id) || { type: el.dataset.type || "checking" };
     dialog(a.id ? "Edit account" : "Add account", field("Name", "name", a.name, "text", "required") + field("Bank or lender", "institution", a.institution) + select("Type", "type", Object.entries(TYPES), a.type) +
-      field("Balance (for debts, what you owe)", "balance", dollars(a.balance_cents), "number", "required") + field("Interest rate, % APR", "apr", a.apr, "number") + field("Monthly payment", "payment", dollars(a.payment_cents), "number") + field("Next due date", "due_date", a.due_date, "date"),
+      field("Balance (for debts, what you owe)", "balance", dollars(a.balance_cents), "number", "required") + field("Interest rate, % APR", "apr", a.apr, "number") + field("Monthly payment", "payment", dollars(a.payment_cents), "number") + field("Next due date", "due_date", a.due_date, "date") +
+      field("For loans and cards typed in by hand: payments show up on your bank statement as", "match", a.match, "text", 'placeholder="nelnet, ford credit"'),
     f => post("account", { ...f, id: a.id }));
   },
   editCar(el) {
     const c = S.cars.find(x => String(x.id) === el.dataset.id) || {};
     dialog(c.id ? "Update car" : "Add car", field("Car (year, make, model)", "name", c.name, "text", "required") + field("VIN (optional)", "vin", c.vin) +
       field("What it is worth today (check Kelley Blue Book or Edmunds)", "value", c.id ? dollars(c.value_cents) : "", "number") +
-      select("Loan", "account_id", [["", "No loan"], ...S.accounts.filter(a => a.type === "auto" || a.type === "loan").map(a => [a.id, a.name])], c.account_id || ""),
-    f => post("car", { ...f, id: c.id }));
+      select("Loan", "account_id", carLoans(), c.account_id || "") +
+      `<fieldset id="newloan" hidden><legend>The loan</legend>${field("Lender", "lender", "")}${field("What you owe today", "loanBalance", "", "number", "min=0")}${field("Interest rate, % APR", "apr", "", "number", "min=0")}${field("Monthly payment", "payment", "", "number", "min=0")}${field("Next due date", "due_date", "", "date")}${field("Payments show up on your bank statement as", "match", "", "text", 'placeholder="ford credit, gm financial"')}</fieldset>`,
+    f => post("car", { ...f, id: c.id, ...(f.account_id === "new" ? { loan: { institution: f.lender, balance: f.loanBalance, apr: f.apr, payment: f.payment, due_date: f.due_date, match: f.match } } : {}) }));
   },
   editGoal(el) {
     const g = S.goals.find(x => String(x.id) === el.dataset.id) || {};

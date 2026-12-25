@@ -1,5 +1,5 @@
 // The only code that talks to the bank service. Another provider would replace this one file.
-import { DEBT, categorize, cents, guess, isoDay, merchantKey, upgrade } from "./core.js";
+import { DEBT, categorize, matchPayments, cents, guess, isoDay, merchantKey, upgrade } from "./core.js";
 
 const DAY = 86400, WINDOW = 89 * DAY;
 export const DAILY_LIMIT = 20;  // SimpleFIN asks for 24 or fewer a day
@@ -68,6 +68,7 @@ export function merge(data, reply) {
       data.accounts.push(account);
     }
     account.balance_cents = DEBT.includes(account.type) ? Math.abs(balance) : balance;
+    if (a["balance-date"]) account.balance_date = isoDay(new Date(a["balance-date"] * 1000));
     for (const t of a.transactions || []) {
       const tid = `${id}|${t.id}`;
       if (removed.has(tid)) continue;
@@ -116,6 +117,7 @@ export async function refresh(data, now = Date.now()) {
   data.transactions = data.transactions.filter(t => !(t.pending && !t.locked && t.id.startsWith("sf|")));
   replies.forEach(r => merge(data, r));
   carryOver(data, held, before, new Set(replies.flatMap(r => (r.accounts || []).flatMap(a => (a.transactions || []).map(t => `sf|${a.conn_id || a.org?.domain || ""}|${a.id}|${t.id}`)))));
+  matchPayments(data);
   data.lastSync = now;
   return [...errors];
 }

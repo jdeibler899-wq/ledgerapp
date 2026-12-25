@@ -19,6 +19,8 @@ export function upgrade(data) {
   data.categories ||= defaultCategories();
   data.renamed ||= {};
   data.people ||= [];
+  // Balances typed in before this version count payments from today on.
+  for (const a of data.accounts) if (!a.linked && !a.as_of) a.as_of = today();
   return data;
 }
 export const categoryNames = data => data.categories.map(c => c.name);
@@ -111,6 +113,92 @@ export function parts(t) {
 }
 export const mineCents = t => parts(t).reduce((n, p) => n + (p.mine ? p.cents : 0), 0);
 
+/* ---------- payments ---------- */
+const OWN = ["checking", "savings", "cash"];
+const LOANS = ["auto", "student", "loan"];
+// How card payments read on the bank side.
+const CARD_PAYMENT = /(amex|american express|chase|citi|discover|capital one|barclay|synchrony|apple ?card).*(pmt|pymt|payment|epay|e-payment|autopay|ach)|credit cr?d|card (payment|pymt|pmt)|applecard/i;
+const LOOKS_PAID = /pay|pmt|pymt|transfer|amex|american express|card|chase|citi|discover|capital one|barclay|synchrony/i;
+const daysApart = (a, b) => Math.abs(new Date(a + "T12:00:00") - new Date(b + "T12:00:00")) / 864e5;
+
+// Marks both sides of a card payment as a transfer, so it is never counted as spending.
+export function matchPayments(data) {
+  const type = Object.fromEntries(data.accounts.map(a => [a.id, a.type])), cards = data.accounts.some(a => a.type === "credit");
+  const fromBank = t => t.amount_cents > 0 && !t.other && !t.splits && (t.account_id === "cash" || OWN.includes(type[t.account_id]));
+  const byId = new Map(data.transactions.map(t => [t.id, t]));
+  for (const t of data.transactions) if (t.pair && !byId.has(t.pair)) delete t.pair;
+  const transfer = t => { if (!t.locked) t.category = "Transfer"; };
+  for (const arrived of data.transactions) {
+    if (type[arrived.account_id] !== "credit" || arrived.amount_cents >= 0 || !/payment|autopay|thank you|pymt|epay/i.test(arrived.name)) continue;
+    let sent = byId.get(arrived.pair);
+    if (!sent) sent = data.transactions.filter(t => !t.pair && fromBank(t) && t.amount_cents === -arrived.amount_cents && LOOKS_PAID.test(t.name) && daysApart(t.date, arrived.date) <= 5)
+      .sort((a, b) => daysApart(a.date, arrived.date) - daysApart(b.date, arrived.date))[0];
+    transfer(arrived);
+    if (!sent) continue;
+    arrived.pair = sent.id;
+    sent.pair = arrived.id;
+    transfer(sent);
+  }
+  // The bank side often shows a day or two before the card side does.
+  if (cards) for (const t of data.transactions) if (fromBank(t) && CARD_PAYMENT.test(t.name) && !/loan|mortgage|auto(?!pay)/i.test(t.name)) transfer(t);
+}
+
+// Words that show a payment went to this account: your own, or else the lender's name.
+const paysWords = a => (a.match || "").split(",").map(w => plain(w)).filter(w => w.trim());
+const lenderWords = a => [a.institution].map(w => plain(w || "")).filter(w => w.trim().length >= 4);
+
+// Payments from your bank toward debts you typed in by hand: account id -> [{date, cents}].
+function paymentsTo(data) {
+  const manual = data.accounts.filter(a => !a.linked && DEBT.includes(a.type)), out = new Map(manual.map(a => [a.id, []]));
+  if (!manual.length) return out;
+  const type = Object.fromEntries(data.accounts.map(a => [a.id, a.type]));
+  const autoName = resolve(data, "Car payment"), studentName = resolve(data, "Student loans");
+  // A category alone only points at a typed-in loan when no connected loan of that kind could be the one paid.
+  const only = kind => (data.accounts.some(a => a.linked && a.type === kind) ? [] : manual.filter(a => a.type === kind));
+  for (const t of data.transactions) {
+    if (t.amount_cents <= 0 || t.other || !(t.account_id === "cash" || OWN.includes(type[t.account_id]))) continue;
+    const text = plain(t.name), has = words => words.some(w => text.includes(w));
+    let to;
+    if (t.pays) to = manual.filter(a => a.id === t.pays);
+    else {
+      to = manual.filter(a => has(paysWords(a)));
+      if (!to.length && [ "Transfer", "Other", autoName, studentName ].includes(t.category)) to = manual.filter(a => has(lenderWords(a)));
+      if (!to.length && t.category === studentName && studentName !== "Other") to = only("student");
+      if (!to.length && t.category === autoName && autoName !== "Other") to = only("auto");
+    }
+    if (!to.length) continue;
+    // One payment can cover several loans at a servicer: share it by their monthly payments.
+    const weight = a => a.payment_cents || Math.max(1, a.balance_cents), total = to.reduce((n, a) => n + weight(a), 0);
+    let left = t.amount_cents;
+    to.forEach((a, i) => {
+      const cents = i === to.length - 1 ? left : Math.round(t.amount_cents * weight(a) / total);
+      left -= cents;
+      out.get(a.id).push({ date: t.date, cents, amount: t.amount_cents });
+    });
+  }
+  return out;
+}
+
+// Balances as they stand now. Connected accounts are whatever the bank says, which already includes your payments.
+// Typed-in accounts start from what you entered and move with what has happened since. Loans add daily interest.
+export function accounts(data) {
+  const paid = paymentsTo(data);
+  return data.accounts.map(a => {
+    if (a.linked || !a.as_of) return { ...a };
+    const debt = DEBT.includes(a.type), own = data.transactions.filter(t => t.account_id === a.id && t.date > a.as_of);
+    const events = own.map(t => ({ date: t.date, cents: debt ? t.amount_cents : -t.amount_cents }));
+    for (const p of paid.get(a.id) || []) if (p.date > a.as_of && !own.some(t => t.amount_cents === -p.amount && daysApart(t.date, p.date) <= 5)) events.push({ date: p.date, cents: -p.cents });
+    if (!events.length) return { ...a };
+    let balance = a.balance_cents, last = a.as_of;
+    for (const e of events.sort((x, y) => x.date.localeCompare(y.date))) {
+      if (LOANS.includes(a.type) && a.apr && e.cents < 0) { balance += Math.round(balance * a.apr / 36500 * daysApart(last, e.date)); last = e.date; }
+      balance += e.cents;
+      if (debt) balance = Math.max(0, balance);
+    }
+    return { ...a, balance_cents: balance, entered_cents: a.balance_cents, moved: true };
+  });
+}
+
 /* ---------- math ---------- */
 export function summary(data, month) {
   let income = 0, spent = 0;
@@ -132,13 +220,13 @@ export function summary(data, month) {
 const latestValue = car => car.history.at(-1)?.value_cents || 0;
 export function cars(data) {
   return data.cars.map(c => {
-    const owed = data.accounts.find(a => a.id === c.account_id)?.balance_cents || 0, value = latestValue(c);
+    const owed = accounts(data).find(a => a.id === c.account_id)?.balance_cents || 0, value = latestValue(c);
     return { ...c, value_cents: value, owed_cents: owed, equity_cents: value - owed };
   });
 }
 export function netWorth(data) {
   let assets = 0, debts = 0;
-  for (const a of data.accounts) DEBT.includes(a.type) ? (debts += a.balance_cents) : (assets += a.balance_cents);
+  for (const a of accounts(data)) DEBT.includes(a.type) ? (debts += a.balance_cents) : (assets += a.balance_cents);
   assets += data.cars.reduce((t, c) => t + latestValue(c), 0);
   return { assets_cents: assets, debts_cents: debts, net_cents: assets - debts };
 }
@@ -163,7 +251,7 @@ export function payoff(loans, extra = 0, method = "avalanche") {
   return { months, interest_cents: interest, balances };
 }
 export function debtPlan(data, type, extra, method, account) {
-  const loans = data.accounts.filter(a => a.type === type && a.balance_cents > 0 && (!account || a.id === account));
+  const loans = accounts(data).filter(a => a.type === type && a.balance_cents > 0 && (!account || a.id === account));
   return { loans, owed_cents: loans.reduce((t, l) => t + l.balance_cents, 0), minimum_only: payoff(loans, 0, method), with_extra: payoff(loans, extra, method) };
 }
 export function goals(data, now = today()) {
@@ -214,6 +302,7 @@ export function importCSV(data, accountId, text, positiveIsSpending) {
   const known = new Set(data.transactions.map(t => t.id));
   const fresh = parsed.filter(t => !known.has(t.id));
   data.transactions.push(...fresh);
+  matchPayments(data);
   return fresh.length;
 }
 
@@ -258,6 +347,15 @@ export const actions = {
     const same = data.transactions.filter(x => x !== t && !x.locked && plain(x.name).includes(plain(match)) && x.category !== t.category);
     for (const x of same) x.category = t.category;
     return { changed: same.length, match };
+  },
+  // Says which typed-in loan or card a payment was for.
+  pays(data, b) {
+    const t = find(data, b.id), a = data.accounts.find(x => x.id === b.account);
+    if (!a) { delete t.pays; return; }
+    t.pays = a.id;
+    const c = a.type === "credit" ? "Transfer" : a.type === "auto" ? resolve(data, "Car payment") : a.type === "student" ? resolve(data, "Student loans") : t.category;
+    t.category = c;
+    t.locked = true;
   },
   forget(data, b) {
     delete data.rules[b.match];
@@ -307,15 +405,25 @@ export const actions = {
     upsert(data.goals, { id: b.id || newId(), name: b.name.trim(), target_cents: cents(b.target), saved_cents: cents(b.saved), target_date: parseDay(b.target_date) });
   },
   account(data, b) {
-    const id = b.id || newId();
-    upsert(data.accounts, { id, name: b.name.trim(), institution: (b.institution || "").trim(), type: b.type, balance_cents: cents(b.balance),
+    const id = b.id || newId(), old = data.accounts.find(a => a.id === id), now = old && accounts(data).find(a => a.id === id);
+    // Keeping the shown balance keeps its history; typing a new one starts over from today.
+    const fresh = !old || (!old.linked && cents(b.balance) !== now.balance_cents);
+    upsert(data.accounts, { id, name: b.name.trim(), institution: (b.institution || "").trim(), type: b.type,
+      balance_cents: fresh || old.linked ? cents(b.balance) : old.balance_cents, ...(fresh ? { as_of: today() } : {}), match: String(b.match ?? old?.match ?? "").trim(),
       apr: b.apr === "" || b.apr == null ? null : Number(b.apr), payment_cents: b.payment === "" || b.payment == null ? null : cents(b.payment),
       due_date: b.due_date ? parseDay(b.due_date) : null });
     return { id };
   },
+  // account_id "new" creates the loan from b.loan. A connected account of another type becomes a car loan.
   car(data, b) {
     const id = b.id || newId();
-    upsert(data.cars, { id, name: b.name.trim(), account_id: b.account_id || null });
+    let account = b.account_id || null;
+    if (account === "new") account = actions.account(data, { ...b.loan, name: b.loan.name || b.name.trim() + " loan", type: "auto" }).id;
+    else if (account) {
+      const a = data.accounts.find(x => x.id === account);
+      if (a && !DEBT.includes(a.type)) Object.assign(a, { type: "auto", balance_cents: Math.abs(a.balance_cents) });
+    }
+    upsert(data.cars, { id, name: b.name.trim(), account_id: account });
     const car = data.cars.find(c => c.id === id);
     car.history = car.history || [];
     if (b.value) car.history = [...car.history.filter(v => v.date !== today()), { date: today(), value_cents: cents(b.value) }].sort((a, z) => a.date.localeCompare(z.date));

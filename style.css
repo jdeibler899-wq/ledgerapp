@@ -194,3 +194,5 @@ ol{padding-left:18px}
   .acct td{display:block;border:0;padding:2px 0;text-align:left!important}
   .acct td:nth-child(1){grid-area:name}.acct td:nth-child(2){grid-area:type}.acct td:nth-child(3){grid-area:balance}.acct td:nth-child(4){grid-area:actions;justify-self:end}
 }
+fieldset{border:1px solid var(--line);border-radius:14px;margin:0 0 10px;padding:10px 12px 0}
+legend{font-size:12px;font-weight:600;padding:0 4px}

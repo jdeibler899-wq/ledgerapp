@@ -150,3 +150,50 @@ test("edits made while a charge was pending move to the posted charge", async ()
   assert.equal(d.transactions.length, 1);
   assert.equal(d.transactions[0].other, "Alex");
 });
+
+const acct = (d, extra) => core.actions.account(d, { name: "A", type: "checking", balance: "0", ...extra }).id;
+const row = (d, id, account_id, date, name, amount_cents, category = "Other") => { d.transactions.push({ id, account_id, date, name, amount_cents, category, pending: false, locked: false }); return d.transactions.at(-1); };
+
+test("a card payment is a transfer on both sides", () => {
+  const d = core.emptyData();
+  const chk = acct(d, {}), card = acct(d, { name: "Amex Gold", type: "credit" });
+  const out = row(d, "o", chk, "2026-12-01", "AMERICAN EXPRESS ACH PMT", 25000), back = row(d, "i", card, "2026-12-03", "AUTOPAY PAYMENT - THANK YOU", -25000, "Transfer");
+  const early = row(d, "e", chk, "2026-12-20", "AMEX EPAYMENT", 9900);
+  const shop = row(d, "s", chk, "2026-12-02", "Grocery store", 25000, "Groceries");
+  const truck = row(d, "t", chk, "2026-12-05", "CAPITAL ONE AUTO PAYMENT", 40000);
+  core.matchPayments(d);
+  core.matchPayments(d);
+  assert.deepEqual([out.category, back.category, early.category, shop.category, truck.category], ["Transfer", "Transfer", "Transfer", "Groceries", "Other"]);
+  assert.deepEqual([out.pair, back.pair, shop.pair], ["i", "o", undefined]);
+  assert.equal(core.summary(d, "2026-12").spent_cents, 65000);
+});
+
+test("typed-in balances move with payments, connected ones never twice", () => {
+  const d = core.emptyData();
+  const chk = acct(d, { balance: "1000" });
+  const sub = acct(d, { name: "Sub", type: "student", balance: "3000", payment: "100", apr: 0 });
+  const unsub = acct(d, { name: "Unsub", type: "student", balance: "9000", payment: "300", apr: 0 });
+  const truck = acct(d, { name: "Truck", type: "auto", balance: "20000", apr: "6.875", match: "ford credit" });
+  d.accounts.forEach(a => (a.as_of = "2026-12-01"));
+  row(d, "p1", chk, "2026-12-10", "NELNET STUDENT LN", 40000, "Student loans");
+  row(d, "p2", chk, "2026-12-11", "FORD CREDIT 123", 50000, "Other");
+  row(d, "old", chk, "2026-11-10", "NELNET STUDENT LN", 40000, "Student loans");
+  const now = () => Object.fromEntries(core.accounts(d).map(a => [a.id, a.balance_cents]));
+  assert.deepEqual([now()[sub], now()[unsub], now()[chk]], [290000, 870000, 10000]);
+  assert.equal(now()[truck], 2000000 + Math.round(2000000 * 6.875 / 36500 * 10) - 50000);
+  // Saving the form without touching the balance keeps the history.
+  core.actions.account(d, { id: sub, name: "Sub", type: "student", balance: "2900", payment: "100", apr: 0 });
+  assert.equal(now()[sub], 290000);
+  // A connected loan of the same kind takes the category away from typed-in ones, and is never subtracted.
+  d.accounts.push({ id: "sf|x", name: "Servicer", type: "student", balance_cents: 500000, linked: true });
+  assert.deepEqual([now()["sf|x"], now()[sub], now()[unsub]], [500000, 300000, 900000]);
+});
+
+test("a truck loan can be typed in with the truck", () => {
+  const d = core.emptyData();
+  d.accounts.push({ id: "sf|y", name: "Truck", type: "checking", balance_cents: -100, linked: true });
+  core.actions.car(d, { name: "F-150", value: "30000", account_id: "new", loan: { balance: "25000", apr: "6.875", payment: "500" } });
+  assert.deepEqual([core.cars(d)[0].equity_cents, d.accounts[1].type, d.accounts[1].name], [500000, "auto", "F-150 loan"]);
+  core.actions.car(d, { name: "Old", account_id: "sf|y" });
+  assert.deepEqual([d.accounts[0].type, d.accounts[0].balance_cents], ["auto", 100]);
+});

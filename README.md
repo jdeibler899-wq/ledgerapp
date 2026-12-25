@@ -16,6 +16,10 @@ from then on. Categories have their own page, with colors, monthly limits and ex
 **Shared cards:** tap a purchase and choose "Someone else bought this" or "Split". Their share stays visible but is
 left out of your spending, limits and graphs.
 
+**Payments:** a card payment is marked as a transfer on both sides, so it is not counted as spending. Connected
+balances are the bank's own figures. Loans and cards you type in go down as payments show up, dated after the day
+you entered the balance; interest is estimated from the rate.
+
 **A second device:** Accounts > Save a backup on the first, then Restore a backup on the second. Each device then
 gets bank data on its own. Edits (categories, goals, car values) do not sync; move them with a new backup.
 
