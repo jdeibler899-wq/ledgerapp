@@ -1,5 +1,5 @@
 // The only code that talks to the bank service. Another provider would replace this one file.
-import { DEBT, applyRules, cents, guess, isoDay } from "./core.js";
+import { DEBT, categorize, cents, guess, isoDay, merchantKey, upgrade } from "./core.js";
 
 const DAY = 86400, WINDOW = 89 * DAY;
 export const DAILY_LIMIT = 20;  // SimpleFIN asks for 24 or fewer a day
@@ -50,11 +50,12 @@ function categoryFor(data, type, name, amount) {
     if (/payment|autopay|thank you/i.test(name)) c = "Transfer";
     else if (c === "Income") c = "Other";  // a refund lowers spending
   }
-  return applyRules(data, name, c);
+  return categorize(data, name, amount, c);
 }
 
 // Folds one SimpleFIN reply into the data, keeping the types, rates and categories you set.
 export function merge(data, reply) {
+  upgrade(data);
   const orgs = Object.fromEntries((reply.connections || []).map(c => [c.conn_id, c.name]));
   const removed = new Set(data.removed);
   for (const a of reply.accounts || []) {
@@ -81,6 +82,17 @@ export function merge(data, reply) {
   }
 }
 
+// A charge you edited while pending can post under a new id. Move your edits to it instead of counting it twice.
+function carryOver(data, held, before, seen) {
+  for (const old of held.filter(t => !seen.has(t.id))) {
+    const next = data.transactions.find(t => !before.has(t.id) && !t.locked && t.account_id === old.account_id && t.amount_cents === old.amount_cents &&
+      merchantKey(t.name) === merchantKey(old.name) && Math.abs(new Date(t.date) - new Date(old.date)) <= 7 * DAY * 1000);
+    if (!next) continue;
+    Object.assign(next, { category: old.category, locked: true }, old.other ? { other: old.other } : {}, old.splits ? { splits: old.splits } : {});
+    data.transactions = data.transactions.filter(t => t.id !== old.id);
+  }
+}
+
 export const requestsLeft = (data, now = Date.now()) => DAILY_LIMIT - data.requests.filter(t => now - t < DAY * 1000).length;
 
 // First time: about a year of history. After that: from two weeks before the last refresh.
@@ -99,8 +111,11 @@ export async function refresh(data, now = Date.now()) {
     replies.push(reply);
   }
   // Pending charges are replaced each time: they often change id or vanish when they post.
+  const held = data.transactions.filter(t => t.pending && t.locked && t.id.startsWith("sf|"));
+  const before = new Set(data.transactions.map(t => t.id));
   data.transactions = data.transactions.filter(t => !(t.pending && !t.locked && t.id.startsWith("sf|")));
   replies.forEach(r => merge(data, r));
+  carryOver(data, held, before, new Set(replies.flatMap(r => (r.accounts || []).flatMap(a => (a.transactions || []).map(t => `sf|${a.conn_id || a.org?.domain || ""}|${a.id}|${t.id}`)))));
   data.lastSync = now;
   return [...errors];
 }

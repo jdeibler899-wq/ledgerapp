@@ -10,6 +10,12 @@ encrypted with your passcode.
 3. Check each account's type, and type in loan rates, payments and due dates. SimpleFIN does not send them.
 4. Install it: on iPhone, Share > Add to Home Screen. On a Mac, Safari's File > Add to Dock.
 
+**Sorting:** tap a purchase to change its category. With "Always do this for" ticked, that merchant sorts itself
+from then on. Categories have their own page, with colors, monthly limits and extra words to match.
+
+**Shared cards:** tap a purchase and choose "Someone else bought this" or "Split". Their share stays visible but is
+left out of your spending, limits and graphs.
+
 **A second device:** Accounts > Save a backup on the first, then Restore a backup on the second. Each device then
 gets bank data on its own. Edits (categories, goals, car values) do not sync; move them with a new backup.
 
@@ -17,7 +23,7 @@ On iPhone, use the installed app for your real data: it keeps storage separate f
 
 ## Code
 The site is the files in the top folder, served by GitHub Pages from `main`. `core.js` is the money math, `simplefin.js` the bank
-connection, `vault.js` encrypted storage, `app.js` the screens in the Ledger design. No build step, no packages.
+connection, `vault.js` encrypted storage, `app.js` the screens and `charts.js` the graphs. No build step, no packages.
 Fonts: IBM Plex Sans (Open Font License).
 
 Never commit bank data, backup files or SimpleFIN links. Every GitHub Pages site under one account shares one

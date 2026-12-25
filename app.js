@@ -1,23 +1,23 @@
 import * as core from "./core.js";
 import * as bank from "./simplefin.js";
 import * as vault from "./vault.js";
+import { donut, esc, goalRing, lines, meter, monthBars, usd } from "./charts.js";
 import { sample } from "./sample.js";
 
 let S = null;
 let data = null, keys = null, demo = false;  // the decrypted data lives only in memory
-let view = "Overview";
+let view = "Home";
 const ui = { month: null, q: "", cat: "", extra: 100, method: "avalanche", carExtra: 100 };
 const $ = s => document.querySelector(s);
-const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const usd = (c, cents = true) => (c < 0 ? "−$" : "$") + (Math.abs(c) / 100).toLocaleString("en-US", { minimumFractionDigits: cents ? 2 : 0, maximumFractionDigits: cents ? 2 : 0 });
 const dollars = c => (c === null || c === undefined ? "" : (c / 100).toFixed(2));
 const sum = (a, f) => a.reduce((t, x) => t + f(x), 0);
 const day = s => new Date(s + "T12:00:00");
 const today = core.today;
-const fmtDay = s => day(s).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+const fmtDay = (s, o = { month: "short", day: "numeric", year: "numeric" }) => day(s).toLocaleDateString("en-US", o);
 const monthName = (m, o = { month: "long", year: "numeric" }) => day(m + "-01").toLocaleDateString("en-US", o);
-const DEBT = ["credit", "auto", "student", "loan"];
+const DEBT = core.DEBT;
 const TYPES = { checking: "Checking", savings: "Savings", cash: "Cash", investment: "Investment", credit: "Credit card", auto: "Car loan", student: "Student loan", loan: "Other loan" };
+const colorOf = name => data.categories.find(c => c.name === name)?.color || core.SWATCHES[8];
 
 function toast(msg) {
   const t = $("#toast");
@@ -32,23 +32,6 @@ window.addEventListener("unhandledrejection", e => { if (e.reason instanceof Sho
 
 const save = async () => { if (!demo) await vault.saveBox(await vault.seal(keys, data)); };
 
-// The screens ask for things by name; the answers come from the data on this device.
-function read(path) {
-  const [name, query] = path.split("?"), q = new URLSearchParams(query);
-  const reads = {
-    accounts: () => [...data.accounts].sort((a, b) => a.type.localeCompare(b.type) || a.name.localeCompare(b.name)),
-    transactions: () => [...data.transactions].sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id)),
-    summary: () => core.summary(data, q.get("month")),
-    cars: () => core.cars(data),
-    goals: () => core.goals(data),
-    bills: () => core.bills(data),
-    categories: () => core.CATEGORIES,
-    networth: () => core.netWorth(data),
-    debts: () => core.debtPlan(data, q.get("type") || "student", core.cents(q.get("extra")), q.get("method") || "avalanche", q.get("account")),
-  };
-  return reads[name]();
-}
-const api = async path => read(path);
 async function post(name, body = {}) {
   const before = structuredClone(data);
   try {
@@ -65,9 +48,11 @@ async function post(name, body = {}) {
 /* ---------- passcode ---------- */
 const gate = html => {
   S = null;
+  hideTip();
+  $("#pop").close();
   $("#rail").hidden = true;
   $("#dlg").close();
-  $("#view").innerHTML = `<div class="panel login"><h1>My Budget</h1>${html}</div>`;
+  $("#view").innerHTML = `<div class="card login"><h1>My Budget</h1>${html}</div>`;
 };
 async function start() {
   data = keys = null;
@@ -93,146 +78,287 @@ const forms = {
     try { opened = await vault.open(f.passcode, await vault.loadBox()); }
     catch (e) { return toast(e.message); }
     ({ keys, data } = opened);
+    core.upgrade(data);
     await load();
     // Fetch fresh bank data when the app is opened, at most once an hour.
     if (data.simplefin && Date.now() - (data.lastSync || 0) > 3600e3) await actions.sync();
   },
 };
 
+
 async function load() {
-  const [accounts, transactions, cars, goals, bills, categories, worth] = ["accounts", "transactions", "cars", "goals", "bills", "categories", "networth"].map(read);
-  S = { accounts, transactions, cars, goals, bills, categories, worth };
+  core.upgrade(data);
+  S = {
+    accounts: [...data.accounts].sort((a, b) => a.type.localeCompare(b.type) || a.name.localeCompare(b.name)),
+    transactions: [...data.transactions].sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id)),
+    cars: core.cars(data), goals: core.goals(data), bills: core.bills(data), categories: core.categoryNames(data), worth: core.netWorth(data),
+  };
   const months = allMonths();
   if (!months.includes(ui.month)) ui.month = months[0];
+  if (!S.categories.includes(ui.cat)) ui.cat = "";
   $("#rail").hidden = false;
-  await render();
+  render();
 }
 
 /* ---------- shared ---------- */
 const allMonths = () => [...new Set([today().slice(0, 7), ...S.transactions.map(t => t.date.slice(0, 7))])].sort().reverse();
-const inMonth = m => S.transactions.filter(t => t.date.startsWith(m));
-const spentIn = list => sum(list.filter(t => t.category !== "Income" && t.category !== "Transfer"), t => t.amount_cents);
+const prevMonth = m => core.isoDay(new Date(+m.slice(0, 4), +m.slice(5) - 2, 1, 12)).slice(0, 7);
 function payoffDate(months) {
   const d = day(today());
   d.setDate(1);
   d.setMonth(d.getMonth() + months);
   return d.toLocaleDateString("en-US", { month: "short", year: "numeric" });
 }
+const head = (title, right = "") => `<div class="head"><h1>${title}</h1><div class="tools">${right}</div></div>`;
+function monthPicker() {
+  const months = allMonths(), i = months.indexOf(ui.month);
+  return `<div class="stepper"><button data-month="${months[i + 1] || ""}" ${months[i + 1] ? "" : "disabled"} aria-label="Earlier month">‹</button><select id="month" aria-label="Month">${months.map(m => `<option value="${m}" ${m === ui.month ? "selected" : ""}>${monthName(m)}</option>`).join("")}</select><button data-month="${months[i - 1] || ""}" ${months[i - 1] ? "" : "disabled"} aria-label="Later month">›</button></div>`;
+}
+const tile = (label, value, sub = "", cls = "") => `<section class="card tile"><div class="label">${label}</div><div class="num ${cls}">${value}</div><div class="sub">${sub}</div></section>`;
+const running = (days, n) => days.slice(0, n).reduce((out, v) => (out.push((out.at(-1) || 0) + v), out), []);
 
-/* ---------- charts ---------- */
-function columns(data) {
-  const max = Math.max(1, ...data.flatMap(d => [d.in, d.out])), step = 520 / data.length;
-  const bar = (x, v, color, label) => `<rect x="${x}" y="${150 - Math.max(0, v) / max * 140}" width="18" height="${Math.max(0, v) / max * 140}" fill="var(${color})"><title>${label}: ${usd(v)}</title></rect>`;
-  return `<svg viewBox="0 0 520 170" role="img" aria-label="Income and spending by month"><line x1="0" x2="520" y1="150" y2="150" stroke="var(--line)"/>${data.map((d, i) => {
-    const x = i * step + step / 2;
-    return bar(x - 20, d.in, "--accent", "Income") + bar(x + 2, d.out, "--ink", "Spending") + `<text x="${x}" y="165" text-anchor="middle">${esc(d.label)}</text>`;
-  }).join("")}</svg><div class="sub"><span class="key" style="background:var(--accent)"></span>Income <span class="key" style="background:var(--ink);margin-left:8px"></span>Spending</div>`;
+// The extra-payment controls and curve used by the car and student loans.
+function payoffPlan(plan, extra, id, method = "") {
+  const base = plan.minimum_only, fast = plan.with_extra;
+  if (!base || !fast) return `<p class="sub">Add an interest rate and a monthly payment to each loan to see the payoff curve.</p>`;
+  const quarters = v => v.filter((_, i) => i % 3 === 0 || i === v.length - 1);
+  const labels = quarters(base.balances).map((_, i) => payoffDate(Math.min(i * 3, base.months)));
+  return `<label class="f">Extra each month: <b>$${extra}</b><input type="range" min="0" max="1000" step="25" value="${extra}" id="${id}"></label>${method}
+    <div class="stats"><div><span>Paid off</span><b>${payoffDate(fast.months)}</b></div><div><span>Sooner by</span><b>${base.months - fast.months} mo</b></div><div><span>Interest saved</span><b class="pos">${usd(base.interest_cents - fast.interest_cents, false)}</b></div></div>
+    ${lines([{ name: "With extra", values: quarters(fast.balances), cls: "main" }, { name: "Minimum only", values: quarters(base.balances), cls: "ghost" }], labels, "Loan balance over time", [payoffDate(0), payoffDate(base.months)])}`;
 }
-function line(points) {
-  if (points.length < 2) return `<p class="sub">Add another value next month to see the trend.</p>`;
-  const vals = points.map(p => p.value_cents), lo = Math.min(...vals) * 0.98, hi = Math.max(...vals) * 1.02;
-  const xy = points.map((p, i) => [30 + i * 460 / (points.length - 1), 120 - (p.value_cents - lo) / (hi - lo || 1) * 110]);
-  return `<svg viewBox="0 0 520 145" role="img" aria-label="Car value over time"><polyline fill="none" stroke="var(--ink)" stroke-width="2" points="${xy.join(" ")}"/>${xy.map((p, i) => `<circle cx="${p[0]}" cy="${p[1]}" r="3" fill="var(--ink)"><title>${esc(fmtDay(points[i].date))}: ${usd(points[i].value_cents, false)}</title></circle><text x="${p[0]}" y="140" text-anchor="middle">${esc(monthName(points[i].date.slice(0, 7), { month: "short" }))}</text>`).join("")}</svg>`;
+
+function limitRow(name, spent, limit) {
+  const over = spent > limit;
+  return `<div class="row col"><span class="between"><span>${esc(name)}</span><span>${usd(spent, false)} of ${usd(limit, false)}${over ? ` · <strong>${usd(spent - limit, false)} over</strong>` : ""}</span></span>${meter(spent / limit, colorOf(name), over)}</div>`;
 }
-const meter = (pct, over) => `<div class="bar"><i class="${over ? "over" : ""}" style="width:${Math.min(100, Math.max(0, pct))}%"></i></div>`;
-const figures = items => `<div class="figures">${items.map(([label, value, sub = "", cls = ""]) => `<div class="figure"><div class="label">${label}</div><div class="value ${cls}">${value}</div><div class="sub">${sub}</div></div>`).join("")}</div>`;
-const head = (title, right = "") => `<div class="head"><h1>${title}</h1><div>${right}</div></div>`;
-const monthPicker = () => `<select id="month" aria-label="Month">${allMonths().map(m => `<option value="${m}" ${m === ui.month ? "selected" : ""}>${monthName(m)}</option>`).join("")}</select>`;
+
+function txRow(t) {
+  const acct = S.accounts.find(a => a.id === t.account_id)?.name || "Cash";
+  const mine = core.mineCents(t), shared = mine !== t.amount_cents;
+  const money = c => (c < 0 ? "+" + usd(-c) : usd(c));
+  const tag = t.other ? `<em class="tag">Not mine · ${esc(t.other)}</em>` : t.splits ? `<em class="tag">Split</em>` : "";
+  return `<li class="tx ${t.other ? "theirs" : ""}" data-tx="${esc(t.id)}">
+    <button class="who" data-act="quick" data-id="${esc(t.id)}"><i style="background:${colorOf(t.category)}">${esc(t.name.trim().charAt(0).toUpperCase())}</i><span><b>${esc(t.name)}</b><small>${esc(acct)}${t.pending ? " · pending" : ""} ${tag}</small></span></button>
+    <button class="pill" data-act="quick" data-id="${esc(t.id)}" style="--c:${colorOf(t.category)}">${esc(t.category)}</button>
+    <span class="amt ${t.category === "Income" ? "pos" : ""}">${money(shared ? mine : t.amount_cents)}${shared ? `<s>${money(t.amount_cents)}</s>` : ""}</span></li>`;
+}
 
 /* ---------- views ---------- */
 const views = {
-  async Overview() {
-    const months = allMonths().slice(0, 6).reverse();
-    const [s, ...trend] = await Promise.all([ui.month, ...months].map(m => api("summary?month=" + m)));
-    const spent = s.categories.filter(c => c.spent_cents > 0), top = spent[0]?.spent_cents || 1, w = S.worth;
-    return head("Overview", monthPicker()) + figures([
-      ["Net worth", usd(w.net_cents, false), `${usd(w.assets_cents, false)} owned, ${usd(w.debts_cents, false)} owed`],
-      ["Income", usd(s.income_cents), monthName(ui.month), "pos"],
-      ["Spent", usd(s.spent_cents), monthName(ui.month)],
-      ["Left over", usd(s.left_cents), "Income minus spending", s.left_cents > 0 ? "pos" : ""]]) +
-    `<div class="grid"><section class="panel c7"><h2>Where it went</h2>${spent.map(c => {
-      const over = c.budget_cents && c.spent_cents > c.budget_cents;
-      return `<div class="cat"><div><span>${esc(c.category)}</span><span>${usd(c.spent_cents)} <span class="sub">${over ? usd(c.spent_cents - c.budget_cents) + " over" : Math.round(c.spent_cents / s.spent_cents * 100) + "%"}</span></span></div>${meter(c.spent_cents / top * 100, over)}</div>`;
-    }).join("") || `<p class="sub">No spending recorded yet.</p>`}</section>
-    <div class="stack"><section class="panel"><h2>Income and spending</h2>${columns(trend.map(t => ({ label: monthName(t.month, { month: "short" }), in: t.income_cents, out: t.spent_cents })))}</section>
-    <section class="panel"><h2>Coming up</h2>${S.bills.map(a => `<div class="row"><span>${esc(a.name)} <span class="sub">due ${fmtDay(a.due_date)}</span></span><b>${usd(a.payment_cents)}</b></div>`).join("") || `<p class="sub">No upcoming payments.</p>`}</section></div></div>`;
+  Home() {
+    const months = allMonths().slice(0, 6).reverse().map(m => ({ ...core.summary(data, m), key: m }));
+    const s = core.summary(data, ui.month), before = core.summary(data, prevMonth(ui.month)), w = S.worth;
+    const current = ui.month === today().slice(0, 7), n = current ? +today().slice(8) : new Date(+ui.month.slice(0, 4), +ui.month.slice(5), 0).getDate();
+    const mine = running(s.days, n), last = running(before.days, 31), same = last[n - 1] || 0, diff = s.spent_cents - same;
+    const spent = s.categories.filter(c => c.spent_cents > 0), top = spent.slice(0, 6), rest = spent.slice(6).reduce((t, c) => t + c.spent_cents, 0);
+    const slices = [...top.map(c => ({ label: c.category, value: c.spent_cents, color: colorOf(c.category), key: c.category })), ...(rest ? [{ label: "Everything else", value: rest, color: "#c9bda6" }] : [])];
+    const limits = s.categories.filter(c => c.budget_cents).slice(0, 5), others = Object.entries(s.others).filter(([, v]) => v);
+    const labels = Array.from({ length: 31 }, (_, i) => `Day ${i + 1}`), earlier = monthName(prevMonth(ui.month), { month: "long" });
+    return head("Home", monthPicker()) + `<div class="bento">
+      <section class="card hero s8"><div class="label">Your spending, ${monthName(ui.month)}</div><div class="big">${usd(s.spent_cents)}</div>
+        <div class="sub">${same ? `${usd(Math.abs(diff), false)} ${diff > 0 ? "more" : "less"} than ${earlier} by this day` : "Nothing to compare with yet"}</div>
+        ${lines([{ name: "This month", values: mine, cls: "main" }, ...(before.spent_cents ? [{ name: earlier, values: last, cls: "ghost" }] : [])], labels, "Spending day by day", ["1", "8", "15", "22", "31"])}</section>
+      <div class="s4 column">${tile("Left over", usd(s.left_cents, false), `${usd(s.income_cents, false)} came in`, s.left_cents > 0 ? "pos" : "")}
+        ${tile("Net worth", usd(w.net_cents, false), `${usd(w.assets_cents, false)} owned · ${usd(w.debts_cents, false)} owed`)}
+        ${tile("Others on your card", usd(sum(others, o => o[1]), false), others.length ? others.map(([who, v]) => `${esc(who)} ${usd(v, false)}`).join(" · ") : "Not counted in your spending")}</div>
+      <section class="card s6"><h2>Where it went <span>tap to see the purchases</span></h2>${slices.length ? donut(slices, s.spent_cents, "spent") : `<p class="sub">No spending recorded yet.</p>`}</section>
+      <section class="card s6"><h2>Month by month <span>tap a month</span></h2>${monthBars(months.map(m => ({ key: m.key, label: monthName(m.key, { month: "short" }), income: m.income_cents, spent: m.spent_cents })), ui.month)}</section>
+      <section class="card s6"><h2>Limits</h2>${limits.map(c => limitRow(c.category, c.spent_cents, c.budget_cents)).join("") || `<p class="sub">Set monthly limits under Categories.</p>`}</section>
+      <section class="card s6"><h2>Coming up</h2>${S.bills.map(a => `<div class="row"><span>${esc(a.name)}<small>due ${fmtDay(a.due_date)}</small></span><b>${usd(a.payment_cents)}</b></div>`).join("") || `<p class="sub">No upcoming payments. Add due dates under Accounts.</p>`}</section></div>`;
   },
 
-  async Transactions() {
+  Activity() {
     const q = ui.q.toLowerCase();
-    const list = inMonth(ui.month).filter(t => (!ui.cat || t.category === ui.cat) && t.name.toLowerCase().includes(q));
-    const acct = Object.fromEntries(S.accounts.map(a => [a.id, a.name]));
-    return head("Transactions", `<button data-act="import">Import CSV</button> <button class="primary" data-act="addTx">Add transaction</button>`) + `<section class="panel">
-      <div class="tools">${monthPicker()}<select id="cat" aria-label="Category"><option value="">All categories</option>${S.categories.map(c => `<option ${c === ui.cat ? "selected" : ""}>${c}</option>`).join("")}</select><input id="q" type="search" placeholder="Search" aria-label="Search" value="${esc(ui.q)}"></div>
-      <div class="sub">${list.length} transactions, ${usd(spentIn(list))} spent</div>
-      <div class="scroll"><table class="tx"><tr><th>Date</th><th>Description</th><th>Account</th><th>Category</th><th class="n">Amount</th><th></th></tr>
-      ${list.map(t => `<tr><td class="n" style="text-align:left">${fmtDay(t.date)}</td><td>${esc(t.name)}${t.pending ? ' <span class="sub">pending</span>' : ""}</td><td class="sub">${esc(acct[t.account_id] || "Cash")}</td>
-      <td><select data-tx="${esc(t.id)}" aria-label="Category">${S.categories.map(c => `<option ${c === t.category ? "selected" : ""}>${c}</option>`).join("")}</select></td>
-      <td class="n ${t.category === "Income" ? "pos" : ""}">${t.amount_cents < 0 ? "+" + usd(-t.amount_cents) : usd(t.amount_cents)}</td><td><button class="link" data-act="del" data-kind="transaction" data-id="${esc(t.id)}" aria-label="Delete">✕</button></td></tr>`).join("")}</table></div></section>`;
+    const month = S.transactions.filter(t => t.date.startsWith(ui.month));
+    const list = month.filter(t => (!ui.cat || core.parts(t).some(p => p.category === ui.cat && p.mine)) && (t.name + " " + (t.other || "")).toLowerCase().includes(q));
+    const s = core.summary(data, ui.month), by = Object.fromEntries(s.categories.map(c => [c.category, c.spent_cents]));
+    const chips = S.categories.filter(c => by[c] || c === ui.cat || month.some(t => t.category === c)).sort((a, b) => (by[b] || 0) - (by[a] || 0));
+    const days = [...new Set(list.map(t => t.date))];
+    return head("Activity", monthPicker() + `<button data-act="import">Import CSV</button><button class="primary" data-act="addTx">Add</button>`) +
+      `<div class="chips"><button class="chip ${ui.cat ? "" : "on"}" data-filter="">All <b>${usd(s.spent_cents, false)}</b></button>${chips.map(c => `<button class="chip ${c === ui.cat ? "on" : ""}" data-filter="${esc(c)}"><i style="background:${colorOf(c)}"></i>${esc(c)}${by[c] ? ` <b>${usd(by[c], false)}</b>` : ""}</button>`).join("")}</div>
+      <input id="q" type="search" placeholder="Search purchases or people" aria-label="Search" value="${esc(ui.q)}">
+      <section class="card list">${days.map(d => `<h3>${fmtDay(d, { weekday: "long", month: "short", day: "numeric" })}</h3><ul>${list.filter(t => t.date === d).map(txRow).join("")}</ul>`).join("") || `<p class="sub">Nothing here.</p>`}</section>`;
   },
 
-  async Budgets() {
-    const s = await api("summary?month=" + ui.month);
-    const by = Object.fromEntries(s.categories.map(c => [c.category, c]));
-    return head("Budgets", monthPicker()) + `<section class="panel"><h2>Monthly limits. Clear a box to remove its limit.</h2>${S.categories.filter(c => c !== "Income" && c !== "Transfer").map(c => {
-      const a = by[c]?.spent_cents || 0, l = by[c]?.budget_cents, over = l && a > l;
-      return `<div class="cat"><div style="align-items:center"><span style="flex:1">${c}</span><span class="${over ? "" : "sub"}">${usd(a)}${l ? (over ? `, <b>${usd(a - l)} over</b>` : `, ${usd(l - a)} left`) : " spent"}</span><input type="number" min="0" step="0.01" style="width:100px" data-budget="${c}" value="${dollars(l)}" placeholder="No limit" aria-label="${c} limit"></div>${l ? meter(a / l * 100, over) : ""}</div>`;
-    }).join("")}</section>`;
+  Categories() {
+    const s = core.summary(data, ui.month), by = Object.fromEntries(s.categories.map(c => [c.category, c]));
+    const rules = Object.entries(data.rules).sort((a, b) => a[0].localeCompare(b[0]));
+    return head("Categories", monthPicker() + `<button class="primary" data-act="editCategory">New category</button>`) + `<div class="bento">${data.categories.filter(c => core.spending(c.name)).map(c => {
+      const spent = by[c.name]?.spent_cents || 0, limit = by[c.name]?.budget_cents;
+      return `<section class="card s4 catcard"><div class="cathead"><i style="background:${c.color}"></i><b>${esc(c.name)}</b><button class="link" data-act="editCategory" data-name="${esc(c.name)}">Edit</button></div>
+        <div class="num">${usd(spent)}</div>${meter(limit ? spent / limit : 0, c.color, limit && spent > limit)}
+        <div class="limit"><span>${limit ? (spent > limit ? `<strong>${usd(spent - limit)} over</strong>` : `${usd(limit - spent)} left`) : "No limit"}</span><input type="number" inputmode="decimal" min="0" step="0.01" data-budget="${esc(c.name)}" value="${dollars(limit)}" placeholder="Limit" aria-label="${esc(c.name)} monthly limit"></div></section>`;
+    }).join("")}
+      <section class="card s12"><h2>Remembered merchants <span>these sort themselves</span></h2>${rules.map(([match, category]) => `<div class="row"><span class="cap">${esc(match)}</span><span><span class="pill" style="--c:${colorOf(core.resolve(data, category))}">${esc(core.resolve(data, category))}</span> <button class="link" data-act="forget" data-match="${esc(match)}">Forget</button></span></div>`).join("") || `<p class="sub">Change a purchase's category once and its merchant is remembered here.</p>`}</section></div>`;
   },
 
-  async Car() {
-    const extra = Math.round(ui.carExtra * 100);
-    const blocks = await Promise.all(S.cars.map(async c => {
+  Car() {
+    const blocks = S.cars.map(c => {
       const loan = S.accounts.find(a => a.id === c.account_id);
-      const plan = loan ? await api(`debts?type=${loan.type}&account=${encodeURIComponent(loan.id)}&extra=${ui.carExtra}`) : null;
-      const base = plan?.loans.length ? plan.minimum_only : null, fast = base ? plan.with_extra : null;
-      return figures([[esc(c.name), usd(c.value_cents, false), "Estimated value"],
-        ["Loan balance", usd(c.owed_cents, false), loan ? `${loan.apr ?? "?"}% APR` : "No loan attached"],
-        ["Equity", usd(c.equity_cents, false), "Value minus loan", c.equity_cents > 0 ? "pos" : ""],
-        ["Monthly payment", loan?.payment_cents ? usd(loan.payment_cents) : "None", base ? `Paid off ${payoffDate(base.months)}` : ""]]) +
-      `<div class="grid" style="margin-bottom:12px"><section class="panel c7"><h2>Value over time</h2>${line(c.history)}<div class="actions"><button data-act="editCar" data-id="${c.id}">Update value or details</button></div></section>
-      <section class="panel c5"><h2>Pay it off sooner</h2>${base && fast ? `<label class="f">Extra each month ($)<input type="number" min="0" id="carExtra" value="${extra / 100}"></label><div class="row"><span>Paid off</span><b>${payoffDate(fast.months)}, ${base.months - fast.months} months sooner</b></div><div class="row"><span>Interest saved</span><b class="pos">${usd(base.interest_cents - fast.interest_cents)}</b></div>` : `<p class="sub">Attach a loan with a rate and a monthly payment to see this.</p>`}</section></div>`;
-    }));
-    return head("Car", `<button class="primary" data-act="editCar">Add car</button>`) + (blocks.join("") || `<section class="panel">Add your car to track its value against the loan.</section>`);
+      const plan = loan ? core.debtPlan(data, loan.type, ui.carExtra * 100, "avalanche", loan.id) : null;
+      const month = h => fmtDay(h.date, { month: "short", year: "2-digit" });
+      return `<div class="bento"><section class="card hero s12"><div class="label">${esc(c.name)}, estimated value</div><div class="big">${usd(c.value_cents, false)}</div>
+        <div class="stats"><div><span>Loan balance</span><b>${usd(c.owed_cents, false)}</b></div><div><span>Equity</span><b class="${c.equity_cents > 0 ? "pos" : ""}">${usd(c.equity_cents, false)}</b></div><div><span>Monthly payment</span><b>${loan?.payment_cents ? usd(loan.payment_cents) : "None"}</b></div></div></section>
+        <section class="card s6"><h2>Value over time</h2>${c.history.length > 1 ? lines([{ name: "Value", values: c.history.map(h => h.value_cents), cls: "main" }], c.history.map(h => fmtDay(h.date)), "Car value", [month(c.history[0]), month(c.history.at(-1))]) : `<p class="sub">Add another value next month to see the trend.</p>`}<div class="actions"><button data-act="editCar" data-id="${c.id}">Update value or details</button></div></section>
+        <section class="card s6"><h2>Pay it off sooner</h2>${plan?.loans.length ? payoffPlan(plan, ui.carExtra, "carExtra") : `<p class="sub">Attach a car loan to see this.</p>`}</section></div>`;
+    });
+    return head("Car", `<button class="primary" data-act="editCar">Add car</button>`) + (blocks.join("") || `<section class="card">Add your car to track its value against the loan.</section>`);
   },
 
-  async "Student loans"() {
+  Loans() {
     const loans = S.accounts.filter(a => a.type === "student");
-    const plan = await api(`debts?type=student&extra=${ui.extra}&method=${ui.method}`);
-    const base = plan.minimum_only, fast = plan.with_extra, total = plan.owed_cents;
-    return head("Student loans", `<button class="primary" data-act="editAccount" data-type="student">Add loan</button>`) + (loans.length ? figures([["Total owed", usd(total)],
-      ["Average rate", (sum(loans, l => l.balance_cents * (l.apr || 0)) / (total || 1)).toFixed(2) + "%", "Weighted by balance"],
-      ["Minimum per month", usd(sum(loans, l => l.payment_cents || 0))],
-      ["Debt free", fast ? payoffDate(fast.months) : "Never", fast ? "With the extra below" : "Payments do not cover interest"]]) +
-    `<div class="grid"><section class="panel c7"><h2>Loans</h2>${loans.map(l => `<div class="row"><span>${esc(l.name)}<br><span class="sub">${l.apr ?? "?"}% APR, ${l.payment_cents ? usd(l.payment_cents) : "no"} minimum</span></span><span><b>${usd(l.balance_cents)}</b> <button class="link" data-act="editAccount" data-id="${esc(l.id)}">Edit</button></span></div>`).join("")}</section>
-    <section class="panel c5"><h2>Payoff plan</h2><label class="f">Extra each month ($)<input type="number" min="0" id="extra" value="${ui.extra}"></label>
-    <label class="f">Put the extra on<select id="method"><option value="avalanche" ${ui.method === "avalanche" ? "selected" : ""}>Highest rate first (costs least)</option><option value="snowball" ${ui.method === "snowball" ? "selected" : ""}>Smallest balance first (quicker wins)</option></select></label>
-    ${base && fast ? `<div class="row"><span>Minimums, rolled forward</span><b>${payoffDate(base.months)}</b></div><div class="row"><span>With extra</span><b>${payoffDate(fast.months)}</b></div><div class="row"><span>Interest saved</span><b class="pos">${usd(base.interest_cents - fast.interest_cents)}</b></div>` : `<p class="sub">Add a rate and a payment to each loan.</p>`}
-    <p class="sub">Estimates assume fixed rates and standard payments, not income-driven or forgiveness plans.</p></section></div>` : `<section class="panel">No student loans yet. Connect your servicer or add one by hand.</section>`);
+    const plan = core.debtPlan(data, "student", ui.extra * 100, ui.method), total = plan.owed_cents;
+    const method = `<label class="f">Put the extra on<select id="method"><option value="avalanche" ${ui.method === "avalanche" ? "selected" : ""}>Highest rate first (costs least)</option><option value="snowball" ${ui.method === "snowball" ? "selected" : ""}>Smallest balance first (quicker wins)</option></select></label>`;
+    return head("Student loans", `<button class="primary" data-act="editAccount" data-type="student">Add loan</button>`) + (loans.length ? `<div class="bento">
+      <section class="card hero s12"><div class="label">Total owed</div><div class="big">${usd(total)}</div><div class="stats"><div><span>Average rate</span><b>${(sum(loans, l => l.balance_cents * (l.apr || 0)) / (total || 1)).toFixed(2)}%</b></div><div><span>Minimum per month</span><b>${usd(sum(loans, l => l.payment_cents || 0))}</b></div><div><span>Debt free</span><b>${plan.with_extra ? payoffDate(plan.with_extra.months) : "Unknown"}</b></div></div></section>
+      <section class="card s6"><h2>Loans</h2>${loans.map(l => `<div class="row"><span>${esc(l.name)}<small>${l.apr ?? "?"}% APR, ${l.payment_cents ? usd(l.payment_cents) : "no"} minimum</small></span><span><b>${usd(l.balance_cents)}</b> <button class="link" data-act="editAccount" data-id="${esc(l.id)}">Edit</button></span></div>`).join("")}</section>
+      <section class="card s6"><h2>Payoff plan</h2>${payoffPlan(plan, ui.extra, "extra", method)}<p class="sub">Estimates assume fixed rates and standard payments, not income-driven or forgiveness plans.</p></section></div>` : `<section class="card">No student loans yet. Connect your servicer or add one by hand.</section>`);
   },
 
-  async Goals() {
-    return head("Goals", `<button class="primary" data-act="editGoal">New goal</button>`) + `<div class="grid">${S.goals.map(g => `<section class="panel c4"><h2>${esc(g.name)}</h2><div class="value">${usd(g.saved_cents, false)} <span class="sub">of ${usd(g.target_cents, false)}</span></div>${meter(g.saved_cents / (g.target_cents || 1) * 100)}
+  Goals() {
+    return head("Goals", `<button class="primary" data-act="editGoal">New goal</button>`) + `<div class="bento">${S.goals.map(g => `<section class="card s4 goalcard"><h2>${esc(g.name)}</h2>${goalRing(g.saved_cents / (g.target_cents || 1))}<div class="num">${usd(g.saved_cents, false)} <span class="sub">of ${usd(g.target_cents, false)}</span></div>
       <p class="sub">${g.left_cents === 0 ? "Reached" : g.overdue ? `${usd(g.left_cents, false)} to go, target date passed` : `Save ${usd(g.monthly_needed_cents, false)} a month to reach it by ${fmtDay(g.target_date)}`}</p>
-      <div class="actions"><button data-act="editGoal" data-id="${g.id}">Update</button><button data-act="del" data-kind="goal" data-id="${g.id}">Delete</button></div></section>`).join("") || `<section class="panel c12">No goals yet.</section>`}</div>`;
+      <div class="actions"><button data-act="editGoal" data-id="${g.id}">Update</button><button data-act="del" data-kind="goal" data-id="${g.id}">Delete</button></div></section>`).join("") || `<section class="card s12">No goals yet.</section>`}</div>`;
   },
 
-  async Accounts() {
+  Accounts() {
     const linked = !!data.simplefin;
-    return head("Accounts", `<button data-act="editAccount">Add by hand</button> <button class="primary" data-act="${linked ? "sync" : "connect"}">${linked ? "Refresh bank data" : "Connect banks"}</button>`) + `<section class="panel"><div class="scroll"><table class="acct"><tr><th>Account</th><th>Type</th><th class="n">Balance</th><th></th></tr>${S.accounts.map(a => `<tr><td>${esc(a.name)}<div class="sub">${esc(a.institution)}${a.linked ? ", linked" : ""}</div></td><td>${TYPES[a.type] || esc(a.type)}</td><td class="n">${DEBT.includes(a.type) ? "owe " : ""}${usd(a.balance_cents)}</td><td class="n"><button class="link" data-act="editAccount" data-id="${esc(a.id)}">Edit</button><button class="link" data-act="del" data-kind="account" data-id="${esc(a.id)}">Delete</button></td></tr>`).join("")}</table></div>
+    return head("Accounts", `<button data-act="editAccount">Add by hand</button> <button class="primary" data-act="${linked ? "sync" : "connect"}">${linked ? "Refresh bank data" : "Connect banks"}</button>`) + `<section class="card"><div class="scroll"><table class="acct"><tr><th>Account</th><th>Type</th><th class="n">Balance</th><th></th></tr>${S.accounts.map(a => `<tr><td>${esc(a.name)}<div class="sub">${esc(a.institution)}${a.linked ? ", linked" : ""}</div></td><td>${TYPES[a.type] || esc(a.type)}</td><td class="n">${DEBT.includes(a.type) ? "owe " : ""}${usd(a.balance_cents)}</td><td class="n"><button class="link" data-act="editAccount" data-id="${esc(a.id)}">Edit</button><button class="link" data-act="del" data-kind="account" data-id="${esc(a.id)}">Delete</button></td></tr>`).join("")}</table></div>
     <p class="sub">${linked ? (data.lastSync ? "Last refreshed " + esc(new Date(data.lastSync).toLocaleString("en-US")) : "Not refreshed yet") + `. ${bank.requestsLeft(data)} bank requests left today. Check each new account's type, and add loan rates and due dates with Edit.` : "No bank connection yet."}</p></section>
-    <section class="panel" style="margin-top:12px"><h2>This device</h2><p class="sub">A backup is a locked file that opens with your passcode. It carries your bank connection, so it also sets up your other devices. Restoring replaces what is on that device.</p><div class="actions">${linked ? `<button data-act="disconnect">Disconnect banks</button>` : ""}<button data-act="restore">Restore a backup</button><button data-act="backup">Save a backup</button><button data-act="erase">Erase this device</button></div></section>`;
+    <section class="card"><h2>This device</h2><p class="sub">A backup is a locked file that opens with your passcode. It carries your bank connection, so it also sets up your other devices. Restoring replaces what is on that device.</p><div class="actions">${linked ? `<button data-act="disconnect">Disconnect banks</button>` : ""}<button data-act="restore">Restore a backup</button><button data-act="backup">Save a backup</button><button data-act="erase">Erase this device</button></div></section>`;
   },
 };
 
-let drawing = 0;
-async function render() {
+
+const ICONS = {
+  Home: "M3 11l9-7 9 7M5 10v10h14V10", Activity: "M4 6h16M4 12h16M4 18h10", Categories: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
+  Car: "M4 16v-4l2-5h12l2 5v4M4 16h16M7 16v3M17 16v3", Loans: "M2 9l10-4 10 4-10 4zM7 11v5c3 2 7 2 10 0v-5", Goals: "M12 3a9 9 0 100 18 9 9 0 000-18zM12 8a4 4 0 100 8 4 4 0 000-8z", Accounts: "M3 6h18v12H3zM3 10h18",
+};
+
+function render() {
   if (!S) return;
-  const name = view;
-  $("#nav").innerHTML = Object.keys(views).map(v => `<button class="${v === name ? "on" : ""}" data-view="${v}">${v}</button>`).join("");
-  const mine = ++drawing, html = await views[name]();
-  if (mine === drawing && S) $("#view").innerHTML = (demo ? `<div class="banner"><b>Sample data.</b> Every number here is made up and nothing is saved.</div>` : "") + html;  // ignore a slower, older draw
+  hideTip();
+  $("#nav").innerHTML = Object.keys(views).map(v => `<button class="${v === view ? "on" : ""}" data-view="${v}" ${v === view ? 'aria-current="page"' : ""}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[v]}"/></svg><span>${v}</span></button>`).join("");
+  $("#view").innerHTML = (demo ? `<div class="banner"><b>Sample data.</b> Every number here is made up and nothing is saved.</div>` : "") + views[view]();
 }
+
+/* ---------- tooltip ---------- */
+function hideTip() { $("#tip").hidden = true; }
+function showTip(e) {
+  const el = e.target.closest?.("[data-tip]"), tip = $("#tip");
+  if (!el) return hideTip();
+  tip.textContent = el.dataset.tip;
+  tip.hidden = false;
+  const x = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8), y = e.clientY - tip.offsetHeight - 14;
+  tip.style.left = Math.max(8, x) + "px";
+  tip.style.top = (y < 8 ? e.clientY + 18 : y) + "px";
+}
+document.addEventListener("pointermove", showTip);
+document.addEventListener("pointerdown", showTip);
+document.addEventListener("scroll", hideTip, { passive: true });
+
+/* ---------- quick menu for one purchase ---------- */
+let quickId = null;
+function popup(html) {
+  const d = $("#pop");
+  d.innerHTML = `<div class="popin">${html}</div>`;
+  if (!d.open) d.showModal();
+  d.style.left = d.style.top = "";
+  const row = [...document.querySelectorAll("li[data-tx]")].find(li => li.dataset.tx === quickId);
+  if (row && innerWidth > 700) {  // beside the row on a computer, a bottom sheet on a phone
+    const r = row.getBoundingClientRect();
+    d.style.left = Math.max(12, Math.min(r.right - d.offsetWidth - 12, innerWidth - d.offsetWidth - 12)) + "px";
+    d.style.top = Math.max(12, Math.min(r.bottom + 4, innerHeight - d.offsetHeight - 12)) + "px";
+  }
+}
+const closePop = () => $("#pop").close();
+function quickMenu(id) {
+  const t = data.transactions.find(x => x.id === id);
+  if (!t) return closePop();
+  quickId = id;
+  popup(`<div class="pophead"><div><b>${esc(t.name)}</b><small>${fmtDay(t.date)} · ${usd(t.amount_cents)}</small></div><button class="x" data-pop="close" aria-label="Close">✕</button></div>
+    <div class="chips wrap">${S.categories.map(c => `<button class="chip ${c === t.category ? "on" : ""}" data-pop="cat" data-id="${esc(id)}" data-cat="${esc(c)}"><i style="background:${colorOf(c)}"></i>${esc(c)}</button>`).join("")}<button class="chip add" data-pop="newcat" data-id="${esc(id)}">+ New</button></div>
+    <label class="check"><input type="checkbox" id="remember" checked> Always do this for <input id="match" value="${esc(core.merchantKey(t.name))}" aria-label="Merchant words to match" autocomplete="off"></label>
+    <div class="popbtns">${t.amount_cents > 0 ? (t.other ? `<button data-pop="mine" data-id="${esc(id)}">It was mine</button>` : `<button data-pop="theirs" data-id="${esc(id)}">Someone else bought this</button>`) + `<button data-pop="split" data-id="${esc(id)}">${t.splits ? "Change split" : "Split"}</button>` : ""}<button class="danger" data-pop="delete" data-id="${esc(id)}">Delete</button></div>
+    ${t.other ? `<p class="sub">${esc(t.other)}'s purchase. It does not count in your spending.</p>` : t.splits ? `<p class="sub">Your share is ${usd(core.mineCents(t))}.</p>` : ""}`);
+}
+function personPicker(id) {
+  popup(`<div class="pophead"><b>Who bought it?</b><button class="x" data-pop="back" data-id="${esc(id)}" aria-label="Back">✕</button></div>
+    <div class="chips wrap">${data.people.filter(p => p !== "Someone else").map(p => `<button class="chip" data-pop="who" data-id="${esc(id)}" data-who="${esc(p)}">${esc(p)}</button>`).join("")}<button class="chip" data-pop="who" data-id="${esc(id)}" data-who="">Someone else</button></div>
+    <form data-pop-form="who" data-id="${esc(id)}" class="inline"><input name="who" placeholder="Or type a name" maxlength="40" autocomplete="off" required><button class="primary">Save</button></form>`);
+}
+function splitEditor(id) {
+  const t = data.transactions.find(x => x.id === id), total = Math.abs(t.amount_cents);
+  const kinds = [["who:", "Someone else (not mine)"], ...data.people.filter(p => p !== "Someone else").map(p => ["who:" + p, p + " (not mine)"]), ...S.categories.filter(core.spending).map(c => ["cat:" + c, "Mine: " + c])];
+  const line = (p = {}) => {
+    const value = p.who != null ? "who:" + (p.who === "Someone else" ? "" : p.who) : p.category ? "cat:" + p.category : "who:";
+    return `<div class="part"><input name="amount" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0.00" value="${p.cents ? dollars(p.cents) : ""}" aria-label="Amount"><select name="kind" aria-label="Whose">${kinds.map(([v, l]) => `<option value="${esc(v)}" ${v === value ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></div>`;
+  };
+  popup(`<div class="pophead"><div><b>Split ${usd(total)}</b><small>${esc(t.name)}</small></div><button class="x" data-pop="back" data-id="${esc(id)}" aria-label="Back">✕</button></div>
+    <form data-pop-form="split" data-id="${esc(id)}" data-total="${total}"><div id="parts">${(t.splits?.length ? t.splits : [{}]).map(line).join("")}</div>
+    <div class="popbtns"><button type="button" data-pop="addpart">+ Part</button><button type="button" data-pop="half">Half is theirs</button></div>
+    <p class="sub" id="rest"></p><p class="sub">Clear every amount and save to undo the split.</p><div class="actions"><button class="primary">Save split</button></div></form>`);
+  restLine();
+}
+function restLine() {
+  const f = $('#pop [data-pop-form="split"]');
+  if (!f) return;
+  const t = data.transactions.find(x => x.id === f.dataset.id);
+  const rest = +f.dataset.total - sum([...f.querySelectorAll("[name=amount]")], i => Math.round((+i.value || 0) * 100));
+  $("#rest").textContent = rest < 0 ? `${usd(-rest)} more than the purchase` : `${usd(rest)} stays yours, in ${t.category}`;
+}
+
+async function popClick(el) {
+  const { pop: what, id } = el.dataset;
+  if (what === "close") return closePop();
+  if (what === "back") return quickMenu(id);
+  if (what === "theirs") return personPicker(id);
+  if (what === "split") return splitEditor(id);
+  if (what === "addpart") {
+    const row = $("#parts .part").cloneNode(true);
+    row.querySelector("input").value = "";
+    $("#parts").append(row);
+    return row.querySelector("input").focus();
+  }
+  if (what === "half") {
+    const f = el.closest("form");
+    f.querySelector("[name=amount]").value = dollars(Math.floor(+f.dataset.total / 2));
+    return restLine();
+  }
+  if (what === "newcat") {
+    closePop();
+    return actions.editCategory({ dataset: {} }, id);
+  }
+  if (what === "cat") {
+    const category = el.dataset.cat;
+    const out = await post("categorize", { id, category, remember: $("#remember").checked, match: $("#match").value });
+    toast(out.match ? `${out.match} is now ${category}${out.changed ? `, ${out.changed} more moved too` : ""}` : `Moved to ${category}`);
+  } else if (what === "who" || what === "mine") {
+    await post("owner", { id, who: what === "mine" ? null : el.dataset.who });
+  } else if (what === "delete") {
+    if (!confirm("Delete this transaction?")) return;
+    await post("delete", { kind: "transaction", id });
+  }
+  closePop();
+  load();
+}
+document.addEventListener("submit", async e => {
+  const kind = e.target.dataset.popForm;
+  if (!kind) return;
+  e.preventDefault();
+  const id = e.target.dataset.id;
+  if (kind === "who") await post("owner", { id, who: e.target.elements.who.value });
+  else {
+    const parts = [...e.target.querySelectorAll(".part")].map(p => {
+      const pick = p.querySelector("select").value, value = pick.slice(4);
+      return { amount: p.querySelector("input").value, ...(pick.startsWith("who:") ? { who: value } : { category: value }) };
+    });
+    await post("split", { id, parts });
+  }
+  closePop();
+  load();
+});
 
 /* ---------- forms ---------- */
 const field = (label, name, value = "", type = "text", extra = "") => `<label class="f">${label}<input name="${name}" type="${type}" value="${esc(value)}" ${type === "number" ? 'step="0.01"' : ""} ${extra}></label>`;
@@ -285,10 +411,32 @@ const actions = {
     dialog(g.id ? "Update goal" : "New goal", field("Goal", "name", g.name, "text", "required") + field("Target amount", "target", dollars(g.target_cents), "number", "required min=1") + field("Saved so far", "saved", dollars(g.saved_cents ?? 0), "number") + field("Target date", "target_date", g.target_date, "date", "required"),
     f => post("goal", { ...f, id: g.id }));
   },
+  editCategory(el, txId) {
+    const c = data.categories.find(x => x.name === el.dataset.name);
+    const swatches = `<div class="swatches">${core.SWATCHES.map((s, i) => `<label><input type="radio" name="color" value="${s}" aria-label="Color ${i + 1}" ${s === (c?.color || core.SWATCHES[0]) ? "checked" : ""}><i style="background:${s}"></i></label>`).join("")}</div>`;
+    dialog(c ? "Edit category" : "New category", field("Name", "name", c?.name, "text", `required maxlength="30" ${c?.name === "Other" ? "readonly" : ""}`) + swatches +
+      field("Words that belong here (commas between)", "words", c?.words.join(", "), "text", 'placeholder="sheetz, wawa, shell"') +
+      (c && c.name !== "Other" ? `<button type="button" class="link danger" data-act="removeCategory" data-name="${esc(c.name)}">Delete this category</button>` : ""),
+    async f => {
+      await post("category", { ...f, old: c?.name });
+      if (txId) await post("categorize", { id: txId, category: f.name.trim(), remember: true });
+    });
+  },
+  async removeCategory(el) {
+    if (!confirm(`Delete ${el.dataset.name}? Its purchases move to Other.`)) return;
+    await post("removeCategory", { name: el.dataset.name });
+    $("#dlg").close();
+    load();
+  },
+  async forget(el) {
+    await post("forget", { match: el.dataset.match });
+    load();
+  },
+  quick(el) { quickMenu(el.dataset.id); },
   async del(el) {
     if (!confirm("Delete this " + el.dataset.kind + "?")) return;
     await post("delete", { kind: el.dataset.kind, id: el.dataset.id });
-    await load();
+    load();
   },
   async sync() {
     if (!data.simplefin) return;
@@ -336,6 +484,7 @@ const actions = {
         const opened = await vault.open(f.passcode, box);
         await vault.saveBox(box);
         ({ keys, data } = opened);
+        core.upgrade(data);
         demo = false;
       });
   },
@@ -347,36 +496,39 @@ const actions = {
   async demo() {
     demo = true;
     data = sample();
+    ui.month = null;
     await load();
   },
   async lock() { await start(); },
 };
 
+
 document.addEventListener("click", e => {
-  const tab = e.target.closest("[data-view]");
-  if (tab) { view = tab.dataset.view; return render(); }
-  const el = e.target.closest("[data-act]");
-  if (el) actions[el.dataset.act](el);
+  const hit = sel => e.target.closest(sel);
+  let el;
+  if ((el = hit("[data-pop]"))) return popClick(el);
+  if (e.target === $("#pop")) return closePop();  // a click outside the menu
+  if ((el = hit("[data-view]"))) { view = el.dataset.view; scrollTo(0, 0); return render(); }
+  if ((el = hit("[data-act]"))) return actions[el.dataset.act](el);
+  if ((el = hit("[data-month]"))) { if (el.dataset.month) { ui.month = el.dataset.month; render(); } return; }
+  if ((el = hit("[data-filter]"))) { ui.cat = el.dataset.filter; return render(); }
+  if ((el = hit("[data-pick]"))) { ui.cat = el.dataset.pick; view = "Activity"; scrollTo(0, 0); render(); }
 });
 document.addEventListener("change", async e => {
   const el = e.target;
   if (el.id === "month") ui.month = el.value;
-  else if (el.id === "cat") ui.cat = el.value;
-  else if (el.id === "extra") ui.extra = Math.max(0, +el.value || 0);
-  else if (el.id === "carExtra") ui.carExtra = Math.max(0, +el.value || 0);
+  else if (el.id === "extra") ui.extra = +el.value;
+  else if (el.id === "carExtra") ui.carExtra = +el.value;
   else if (el.id === "method") ui.method = el.value;
   else if (el.dataset.budget) { await post("budget", { category: el.dataset.budget, amount: el.value }); return load(); }
-  else if (el.dataset.tx) {
-    await post("categorize", { id: el.dataset.tx, category: el.value, remember: true });
-    toast("Saved. Future ones with this name will match.");
-    return load();
-  } else return;
+  else return;
   render();
 });
-document.addEventListener("input", async e => {
+document.addEventListener("input", e => {
+  if (e.target.closest("#parts")) return restLine();
   if (e.target.id !== "q") return;
   ui.q = e.target.value;
-  await render();
+  render();
   const q = $("#q");
   q.focus();
   q.setSelectionRange(q.value.length, q.value.length);
