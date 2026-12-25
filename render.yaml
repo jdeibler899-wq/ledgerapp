@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: budget-app
+    runtime: docker
+    plan: 0.5c-512mb
+    healthCheckPath: /healthz
+    disk:
+      name: budget-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: BUDGET_PASSWORD
+        sync: false
+      - key: PLAID_CLIENT_ID
+        sync: false
+      - key: PLAID_SECRET
+        sync: false
+      - key: PLAID_ENV
+        value: sandbox
