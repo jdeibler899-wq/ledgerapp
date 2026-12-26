@@ -1,6 +1,6 @@
 # My Budget
 
-A personal budget web app that installs on a phone or computer. It has no server: bank data comes straight from
+A personal budget web app that installs on a phone or computer. It has no server of its own: bank data comes straight from
 [SimpleFIN Bridge](https://beta-bridge.simplefin.org) to your browser and is saved only on that device,
 encrypted with your passcode.
 
@@ -27,8 +27,10 @@ balances are the bank's own figures. Loans and cards you type in go down as paym
 you entered the balance; interest is estimated from the rate. If someone else paid a card, tap "Someone else paid" on the
 payment (or on the Cards panel): it lowers what is owed without counting as your money.
 
-**A second device:** Accounts > Save backup on the first, then Restore backup on the second. Each device then
-gets bank data on its own. Edits (categories, goals, car values) do not sync; move them with a new backup.
+**More than one device:** Accounts > Set up sync keeps them the same through a private repository named `ledger-data`
+in your GitHub account. The data is compressed and encrypted with your passcode before upload, so use a long passcode.
+Changes made on two devices are combined; if both changed the same thing, the device syncing last wins. On a new
+device choose "Get data from GitHub" (access token and passcode). Backups still work without any of this.
 
 On iPhone, use the installed app for your real data: it keeps storage separate from Safari.
 

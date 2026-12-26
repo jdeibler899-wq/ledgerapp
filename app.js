@@ -1,6 +1,7 @@
 import * as core from "./core.js";
 import * as bank from "./simplefin.js";
 import * as vault from "./vault.js";
+import * as cloud from "./sync.js";
 import { columns, esc, goalRing, lines, meter, monthBars, spark, usd } from "./charts.js";
 import { sample } from "./sample.js";
 
@@ -50,7 +51,92 @@ async function undoable(message, change) {
 class Shown extends Error {}  // already explained to the person on screen
 window.addEventListener("unhandledrejection", e => { if (e.reason instanceof Shown) e.preventDefault(); });
 
-const save = async () => { if (!demo) await vault.saveBox(await vault.seal(keys, data)); };
+const save = async () => {
+  if (demo) return;
+  await vault.saveBox(await vault.seal(keys, data));
+  syncSoon();
+};
+
+/* ---------- sync between devices ---------- */
+let device = null, syncing = null, soon = null, refreshing = false;
+const syncState = { at: 0, error: "" };
+const syncSoon = (wait = 2000) => { clearTimeout(soon); if (data?.sync) soon = setTimeout(syncNow, wait); };
+// Not while a form or menu is open, or bank data is arriving: their changes go in first.
+const inUse = () => $("#dlg").open || $("#pop").open || refreshing || ["INPUT", "SELECT"].includes(document.activeElement?.tagName) && !["checkbox", "range"].includes(document.activeElement.type);
+function syncNow() {
+  if (syncing) return syncing;
+  if (!data?.sync || demo) return Promise.resolve();
+  if (inUse()) { syncSoon(5000); return Promise.resolve(); }
+  const mine = keys, before = syncState.error;
+  syncing = (async () => {
+    try {
+      if (!device) {
+        const box = await vault.loadBox("base");
+        device = { base: box ? await vault.openWithKey(mine, box).catch(() => null) : null, seen: null };
+      }
+      const run = device;
+      Object.assign(run, { cfg: data.sync, keys: mine, data: () => (keys === mine && data?.sync ? data : null) });
+      await cloud.round(run, async next => {
+        if (inUse()) throw new Later();
+        data = next;
+        core.upgrade(data);
+        await vault.saveBox(await vault.seal(mine, data));
+        await load();
+      });
+      if (keys !== mine || !data?.sync) return;
+      if (run.base) await vault.saveBox(await vault.seal(mine, run.base, { zip: true }), "base");
+      Object.assign(syncState, { at: Date.now(), error: "" });
+    } catch (e) {
+      if (e instanceof Later) return syncSoon(5000);
+      syncState.error = e.message || "Sync failed";
+    } finally {
+      syncing = null;
+      if (view === "Accounts" && S && !inUse() && (before !== syncState.error || !syncState.error)) render();
+    }
+  })();
+  return syncing;
+}
+class Later extends Error {}
+// Turns sync on. A passcode is needed only if the synced data was locked on another device.
+async function joinSync(token, passcode, fresh) {
+  const cfg = await cloud.connect(token.trim());
+  const got = await cloud.pull(cfg);
+  if (fresh && !got) throw new Error("Nothing is synced yet. Turn on sync on your other device first.");
+  let theirs = null;
+  if (got) {
+    if (keys) theirs = await vault.openWithKey(keys, got.box).catch(() => null);
+    if (!theirs) {
+      if (!passcode) throw new NeedsPasscode("Enter the passcode of the device that already syncs.");
+      ({ keys, data: theirs } = await vault.open(passcode, got.box));
+    }
+    core.upgrade(theirs);
+  }
+  data = fresh ? theirs : data;
+  data.sync = cfg;
+  demo = false;
+  device = null;
+  await vault.eraseBox("base");
+  await vault.saveBox(await vault.seal(keys, data));
+}
+class NeedsPasscode extends Error {}
+function syncDialog(fresh) {
+  const link = (href, text) => `<a href="${href}" target="_blank" rel="noopener noreferrer">${text}</a>`;
+  const first = fresh ? "" : `<ol><li>${link("https://github.com/new?name=ledger-data&visibility=private", "Create the ledger-data repository")}. Keep it private.</li>
+    <li>${link("https://github.com/settings/personal-access-tokens/new?name=My+Budget+sync&expires_in=none&contents=write", "Create an access token")}. Under Repository access, choose Only select repositories, then ledger-data.</li></ol>`;
+  const passcode = `<label class="f" id="syncpass" ${fresh ? "" : "hidden"}>Passcode<input name="passcode" type="password" autocomplete="current-password" ${fresh ? "required" : ""}></label>`;
+  dialog(fresh ? "Get data from GitHub" : "Set up sync", `${first}<label class="f">Access token<input name="token" type="password" required autocomplete="off" spellcheck="false" ${fresh ? 'data-tip="On your other device, open Accounts and press Copy access token"' : ""}></label>${passcode}`,
+    async f => {
+      try { await joinSync(f.token, f.passcode, fresh); }
+      catch (e) {
+        if (e instanceof NeedsPasscode) { $("#syncpass").hidden = false; $("#syncpass input").focus(); }
+        throw e;
+      }
+      setTimeout(syncNow);
+    }, { save: fresh ? "Get my data" : "Turn on sync" });
+}
+addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") syncNow(); else if (soon) syncNow(); });
+addEventListener("online", syncNow);
+setInterval(() => { if (document.visibilityState === "visible") syncNow(); }, 45000);
 
 async function post(name, body = {}) {
   const before = structuredClone(data);
@@ -76,6 +162,9 @@ const gate = html => {
   $("#view").innerHTML = `<div class="card login"><h1>My Budget</h1>${html}</div>`;
 };
 async function start() {
+  clearTimeout(soon);
+  device = null;
+  Object.assign(syncState, { at: 0, error: "" });
   data = keys = null;
   demo = false;
   Object.assign(ui, { sel: new Set(), arrange: false, q: "", cat: "", acct: "", view: "All", boardCat: "", trendCat: "", bucket: "" });
@@ -83,7 +172,7 @@ async function start() {
   if (await vault.loadBox()) {
     gate(`<form data-form="unlock"><label class="f">Passcode<input name="passcode" type="password" required autocomplete="current-password"></label><div class="actions"><button type="button" data-act="erase">Erase and start over</button><button class="primary">Unlock</button></div></form>`);
   } else {
-    gate(`<div class="bring"><p>Already use this on another device?</p><button data-act="restore" data-tip="On that device, open Accounts and press Save backup">Restore backup</button></div>
+    gate(`<div class="bring"><p>Already use this on another device?</p><span><button data-act="getSync">Get data from GitHub</button> <button data-act="restore" data-tip="On that device, open Accounts and press Save backup">Restore backup</button></span></div>
       <p class="sub">A forgotten passcode cannot be recovered.</p>
       <form data-form="create"><label class="f">New passcode<input name="passcode" type="password" required minlength="8" autocomplete="new-password" title="8 or more characters"></label><label class="f">Repeat passcode<input name="again" type="password" required autocomplete="new-password"></label><div class="actions"><button class="primary">Create passcode</button></div></form>
       <div class="actions"><button data-act="demo">View sample data</button></div>`);
@@ -104,6 +193,7 @@ const forms = {
     ({ keys, data } = opened);
     core.upgrade(data);
     await load();
+    await syncNow();  // the other device's changes come first
     // Fetch fresh bank data when the app is opened, at most once an hour.
     if (data.simplefin && Date.now() - (data.lastSync || 0) > 3600e3) await actions.sync();
   },
@@ -251,6 +341,13 @@ function repeatDialog(r = {}) {
     select("Repeats", "every", Object.entries(core.EVERY), r.every || "month") + field("Next date", "next", r.next || today(), "date", "required") + select("Category", "category", S.categories.filter(core.spending).map(c => [c, c]), r.category || "Subscriptions"),
     f => post("recurring", { ...f, id: r.id, match: r.match }),
     { save: known ? "Save expense" : "Add expense", remove: known ? `<button type="button" class="link danger" data-act="stopRecurring" data-match="${esc(r.match)}">Remove expense</button>` : "" });
+}
+function syncCard() {
+  const help = "Keeps your devices the same through a private GitHub repository. Data is locked with your passcode before it leaves this device.";
+  if (!data.sync) return `<section class="card block"><h2><span${tip(help)}>Sync</span></h2><div class="actions left"><button data-act="setUpSync">Set up sync</button></div></section>`;
+  const status = syncState.error ? `<em class="tag over"${tip(syncState.error)}>Sync problem</em>` : "";
+  const when = syncState.at ? "Last synced " + new Date(syncState.at).toLocaleTimeString("en-US") : "";
+  return `<section class="card block"><h2><span${tip([help, when].filter(Boolean).join("\n"))}>Sync is on</span>${status}</h2><div class="actions left"><button data-act="copyToken"${tip("To add another device")}>Copy access token</button><button data-act="stopSync">Turn off sync</button></div></section>`;
 }
 const firstDay = () => S.transactions.at(-1)?.date || today();
 // The range picked on Trends.
@@ -527,6 +624,7 @@ const views = {
     const where = a => [a.institution, a.linked && a.balance_date ? `Bank balance as of ${shortDay(a.balance_date)}` : "", a.moved ? "Estimated from payments" : ""].filter(Boolean).join("\n");
     return head("Accounts", `<button data-act="editAccount">Add account</button><button class="primary" data-act="${linked ? "sync" : "connect"}"${tip(refreshed)}>${linked ? "Refresh bank data" : "Connect banks"}</button>`) +
       (S.accounts.length ? `<section class="card block"><div class="total big"${tip(`${usd(w.debts_cents, false)} owed in total`)}>${usd(w.net_cents, false)} <small>net worth</small></div>${S.accounts.map(a => `<button class="row click arow" data-act="editAccount" data-id="${esc(a.id)}"${tip(where(a))}><span class="name">${esc(a.name)}</span><span class="when">${TYPES[a.type] || esc(a.type)}</span><b>${usd(a.balance_cents)}${DEBT.includes(a.type) ? " owed" : ""}</b></button>`).join("")}</section>` : none("No accounts yet.")) +
+      syncCard() +
       `<section class="card block"><h2><span${tip("A backup is locked with your passcode. It includes your bank connection, so it can set up your other devices.")}>Backup</span></h2><div class="actions left"><button data-act="backup">Save backup</button><button data-act="restore">Restore backup</button>${linked ? `<button data-act="disconnect">Disconnect banks</button>` : ""}<button class="danger" data-act="erase">Erase this device</button></div></section>`;
   },
 };
@@ -858,12 +956,15 @@ const actions = {
     // refresh() changes the data only after every reply has arrived, so edits made meanwhile are kept.
     const mine = data;
     let errors;
+    refreshing = true;
     try { errors = await bank.refresh(mine); }
     catch (e) {
+      refreshing = false;
       if (data !== mine) return;
       await save();  // requests already made still count toward the daily limit
       return toast(navigator.onLine ? e.message : "You are offline. Showing saved data.");
     }
+    refreshing = false;
     if (data !== mine) return toast("Something changed while refreshing. Refresh again.");
     await save();
     await load();
@@ -894,6 +995,8 @@ const actions = {
         const box = JSON.parse(await form.file.files[0].text());
         const opened = await vault.open(f.passcode, box);
         await vault.saveBox(box);
+        await vault.eraseBox("base");
+        device = null;
         ({ keys, data } = opened);
         core.upgrade(data);
         demo = false;
@@ -902,7 +1005,21 @@ const actions = {
   async erase() {
     if (!confirm("Erase everything saved on this device? Without a backup it cannot be brought back.")) return;
     await vault.eraseBox();
+    await vault.eraseBox("base");
+    history.replaceState(null, "", location.pathname);
     await start();
+  },
+  setUpSync() {
+    if (demo) return toast("Sample data cannot be synced.");
+    syncDialog(false);
+  },
+  getSync() { syncDialog(true); },
+  async copyToken() {
+    await navigator.clipboard.writeText(data.sync.token);
+    toast("Access token copied");
+  },
+  async stopSync() {
+    await undoable("Sync turned off on this device", () => { delete data.sync; device = null; });
   },
   async demo() {
     demo = true;

@@ -354,3 +354,4 @@ legend{font-size:13px;font-weight:600;padding:8px 0}
 .block{display:block;margin-bottom:12px}
 .bring{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin:12px 0}
 .bring p{margin:0}
+ol li{margin-bottom:6px}
