@@ -245,3 +245,39 @@ test("trends add up your share over a range", () => {
   assert.deepEqual([m.spent, m.categories, m.merchants[0].cents, m.merchants[0].count], [4000, { Shopping: 4000 }, 4000, 2]);
   assert.equal(core.trends(d, "2026-12-01", "2026-12-13", "week").buckets.length, 2);
 });
+
+test("reimbursements lower spending, not balances", () => {
+  const d = core.emptyData();
+  core.actions.account(d, { id: "c", name: "Card", type: "credit", balance: "500" });
+  const add = (account_id, date, name, amount, category) => { core.actions.transaction(d, { account_id, date, name, amount, category }); return d.transactions.at(-1); };
+  const dinner = add("c", "2026-11-28", "Dinner", "90", "Dining"), tickets = add("c", "2026-11-29", "Tickets", "40", "Entertainment");
+  const pay = add("cash", "2026-12-02", "Zelle", "-100", "Income");
+  const owed = () => core.accounts(d).find(a => a.id === "c").balance_cents, before = owed();
+
+  core.actions.reimburse(d, { id: pay.id, tx: dinner.id });
+  core.actions.reimburse(d, { id: pay.id, tx: tickets.id });  // only $10 of the deposit is left
+  assert.equal(core.summary(d, "2026-11").spent_cents, 3000);
+  assert.equal(core.summary(d, "2026-12").income_cents, 0);
+  assert.equal(core.trends(d, "2026-11-01", "2026-12-31", "month").spent, 3000);
+  assert.equal(owed(), before);
+  assert.throws(() => core.actions.reimburse(d, { id: pay.id, tx: tickets.id }), /Nothing left/);
+  assert.throws(() => core.actions.reimburse(d, { id: dinner.id, tx: tickets.id }), /money in/);
+
+  core.actions.unreimburse(d, { id: pay.id, tx: dinner.id });
+  assert.equal(core.summary(d, "2026-11").spent_cents, 12000);
+  assert.equal(core.summary(d, "2026-12").income_cents, 9000);
+  core.actions.delete(d, { kind: "transaction", id: tickets.id });  // a link to nothing counts for nothing
+  assert.equal(core.summary(d, "2026-12").income_cents, 10000);
+});
+
+test("a partial payback of a split purchase comes out of your share only", () => {
+  const d = core.emptyData();
+  core.actions.transaction(d, { date: "2026-12-01", name: "Store", amount: "100", category: "Shopping" });
+  core.actions.transaction(d, { date: "2026-12-03", name: "Venmo", amount: "-500", category: "Transfer" });
+  const [buy, pay] = d.transactions;
+  core.actions.split(d, { id: buy.id, parts: [{ amount: "40", who: "Alex" }] });
+  core.actions.reimburse(d, { id: pay.id, tx: buy.id });
+  assert.deepEqual(pay.reimburses, [{ tx: buy.id, amount: 6000 }]);
+  assert.equal(core.summary(d, "2026-12").spent_cents, 0);
+  assert.equal(core.summary(d, "2026-12").others.Alex, 4000);
+});

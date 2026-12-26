@@ -25,7 +25,10 @@ left out of your spending, limits and graphs.
 **Payments:** a card payment is marked as a transfer on both sides, so it is not counted as spending. Connected
 balances are the bank's own figures. Loans and cards you type in go down as payments show up, dated after the day
 you entered the balance; interest is estimated from the rate. If someone else paid a card, tap "Someone else paid" on the
-payment (or on the Cards panel): it lowers what is owed without counting as your money.
+payment (or open the card on the Cards panel): it lowers what is owed without counting as your money.
+
+**Reimbursements:** tap money that came in and choose "Reimburses a purchase". The purchase counts that much less spending and
+that part is not income. Card and account balances stay as the bank has them.
 
 **More than one device:** Accounts > Set up sync keeps them the same through a private repository named `ledger-data`
 in your GitHub account. The data is compressed and encrypted with your passcode before upload, so use a long passcode.

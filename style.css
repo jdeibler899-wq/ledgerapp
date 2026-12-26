@@ -157,7 +157,12 @@ ol{padding-left:18px}
 .catbar .meter{margin:0;height:10px}
 .bar{padding:6px 0;border-top:1px solid var(--line)}
 .bar .hint{color:#1d3fbf}
-.cardacct+.cardacct{margin-top:14px}
+button.row.cardrow{flex-wrap:wrap;row-gap:2px}
+.row.cardrow .name{flex-basis:100%;white-space:normal;color:var(--muted)}
+.row.cardrow b{flex:1;text-align:left;font-size:28px}
+#repayq{width:100%;margin-bottom:6px}
+.vmenu button[hidden]{display:none}
+.vmenu small{color:var(--muted)}
 .note{background:var(--soft);border-radius:8px;padding:6px 8px;margin:6px 0 0;font-size:12px}
 .note.ok{background:#e2eedb}
 .equity{height:18px;border-radius:6px;background:#0b7a3b;overflow:hidden;margin:8px 0}

@@ -100,7 +100,8 @@ export function categorize(data, name, amount, fallback = guess(name, amount)) {
 
 /* ---------- shared purchases ---------- */
 // A purchase can be someone else's (t.other), or be split (t.splits). Those amounts never count as yours.
-export function parts(t) {
+// off: cents paid back, taken out of your own share in order.
+export function parts(t, off = 0) {
   if (t.other) return [{ category: t.category, cents: t.amount_cents, mine: false, who: t.other }];
   let rest = t.amount_cents;
   const sign = Math.sign(rest), out = [];
@@ -111,9 +112,45 @@ export function parts(t) {
     out.push({ category: p.who ? t.category : p.category, cents, mine: !p.who, who: p.who || null });
   }
   if (rest || !out.length) out.unshift({ category: t.category, cents: rest, mine: true, who: null });
+  for (const p of out) {
+    if (!off) break;
+    if (!p.mine || (p.cents > 0 && !spending(p.category))) continue;
+    const take = Math.min(off, Math.abs(p.cents));
+    p.cents -= Math.sign(p.cents) * take;
+    off -= take;
+  }
   return out;
 }
-export const mineCents = t => parts(t).reduce((n, p) => n + (p.mine ? p.cents : 0), 0);
+export const mineCents = (t, off) => parts(t, off).reduce((n, p) => n + (p.mine ? p.cents : 0), 0);
+
+/* ---------- reimbursements ---------- */
+// Money in can pay you back for purchases: deposit.reimburses = [{ tx, amount }]. Bank figures never change.
+// The purchase counts that much less spending, and that much of the deposit is not income.
+const ownSpending = t => (t.amount_cents > 0 ? parts(t).reduce((n, p) => n + (p.mine && spending(p.category) ? p.cents : 0), 0) : 0);
+export const canRepay = (data, t) => t.amount_cents < 0 && !t.byOther && !DEBT.includes(data.accounts.find(a => a.id === t.account_id)?.type);
+
+// back: transaction id -> cents taken out of it (purchases and deposits). links: deposit id -> [{tx, cents}].
+export function reimbursements(data) {
+  const back = new Map(), links = new Map();
+  const deposits = data.transactions.filter(t => t.reimburses?.length && canRepay(data, t))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+  if (!deposits.length) return { back, links };
+  const byId = new Map(data.transactions.map(t => [t.id, t]));
+  for (const d of deposits) {
+    for (const link of d.reimburses) {
+      const t = byId.get(link.tx);
+      if (!t) continue;
+      const cents = Math.min(link.amount, -d.amount_cents - (back.get(d.id) || 0), ownSpending(t) - (back.get(t.id) || 0));
+      if (!(cents > 0)) continue;
+      back.set(d.id, (back.get(d.id) || 0) + cents);
+      back.set(t.id, (back.get(t.id) || 0) + cents);
+      (links.get(d.id) || links.set(d.id, []).get(d.id)).push({ tx: t.id, cents });
+    }
+  }
+  return { back, links };
+}
+// How much of this deposit is still free to use, and of this purchase is still yours.
+export const unused = (data, t, back = reimbursements(data).back) => (t.amount_cents < 0 ? -t.amount_cents : ownSpending(t)) - (back.get(t.id) || 0);
 
 /* ---------- payments ---------- */
 const OWN = ["checking", "savings", "cash"];
@@ -282,10 +319,11 @@ export function trends(data, from, to, unit) {
   for (let at = startOf(from); at <= to && buckets.size < 1000; at = step(at, unit === "month" ? "month" : "week")) buckets.set(at, { start: at, spent: 0, income: 0, by: {} });
   const categories = {}, merchants = {};
   let spent = 0, income = 0;
+  const { back } = reimbursements(data);
   for (const t of data.transactions) {
     if (t.date < from || t.date > to) continue;
     const b = buckets.get(startOf(t.date));
-    for (const p of parts(t)) {
+    for (const p of parts(t, back.get(t.id))) {
       if (!p.mine) continue;
       if (p.category === "Income") { income -= p.cents; b.income -= p.cents; }
       else if (spending(p.category)) {
@@ -293,6 +331,7 @@ export function trends(data, from, to, unit) {
         b.by[p.category] = (b.by[p.category] || 0) + p.cents;
         categories[p.category] = (categories[p.category] || 0) + p.cents;
         const m = merchants[merchantKey(t.name)] ||= { name: t.name, cents: 0, count: 0 };
+        if (!p.cents) continue;
         m.cents += p.cents; m.count++;
       }
     }
@@ -304,9 +343,10 @@ export function trends(data, from, to, unit) {
 export function summary(data, month) {
   let income = 0, spent = 0;
   const by = {}, others = {}, days = Array(31).fill(0);
+  const { back } = reimbursements(data);
   for (const t of data.transactions) {
     if (!t.date.startsWith(month)) continue;
-    for (const p of parts(t)) {
+    for (const p of parts(t, back.get(t.id))) {
       if (!p.mine) { others[p.who] = (others[p.who] || 0) + p.cents; continue; }
       if (p.category === "Income") income -= p.cents;
       else if (spending(p.category)) { spent += p.cents; by[p.category] = (by[p.category] || 0) + p.cents; days[+t.date.slice(8) - 1] += p.cents; }
@@ -508,6 +548,19 @@ export const actions = {
     if (b.who === null) delete t.other;
     else { t.other = person(data, b.who); delete t.splits; }
     t.locked = true;
+  },
+  // Uses as much of the deposit as the purchase still has. Both are kept through a pending charge posting.
+  reimburse(data, b) {
+    const d = find(data, b.id), t = find(data, b.tx), { back } = reimbursements(data);
+    if (!canRepay(data, d)) throw new Error("Only money in can pay you back.");
+    const amount = Math.min(unused(data, d, back), unused(data, t, back));
+    if (!(amount > 0)) throw new Error("Nothing left to pay back.");
+    d.reimburses = [...(d.reimburses || []).filter(l => l.tx !== t.id), { tx: t.id, amount: amount + (d.reimburses?.find(l => l.tx === t.id)?.amount || 0) }];
+    d.locked = t.locked = true;
+  },
+  unreimburse(data, b) {
+    const d = find(data, b.id), rest = (d.reimburses || []).filter(l => l.tx !== b.tx);
+    rest.length ? (d.reimburses = rest) : delete d.reimburses;
   },
   split(data, b) {
     const t = find(data, b.id);
