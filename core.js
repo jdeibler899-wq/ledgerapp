@@ -132,7 +132,7 @@ export const canRepay = (data, t) => {
   if (t.amount_cents >= 0 || t.byOther) return false;
   if (!a) return t.account_id === "cash";
   // A card takes credits, such as a statement credit, but never a payment toward it.
-  if (a.type === "credit") return t.category !== "Transfer" && !/payment|autopay|thank you|pymt|epay/i.test(t.name);
+  if (a.type === "credit") return !t.pair && !/payment|autopay|thank you|pymt|epay/i.test(t.name);
   return !DEBT.includes(a.type);
 };
 
