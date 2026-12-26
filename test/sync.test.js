@@ -33,6 +33,19 @@ test("changes made on both devices are kept", () => {
   assert.deepEqual([merge(out, later, out).transactions[0].other, merge(out, out, later).budgets, merge(out, out, later).notRecurring], [undefined, {}, ["gym"]]);
 });
 
+test("two devices that each add a category settle on one order", () => {
+  const add = (d, name) => core.actions.category(d, { name, color: "", words: "" });
+  const base = start(), mac = copy(base), phone = copy(base);
+  add(mac, "Pets");
+  add(phone, "Gifts");
+  const uploaded = merge(base, phone, mac);          // the phone saves second
+  const onMac = merge(mac, mac, uploaded);
+  assert.deepEqual(shared(onMac), shared(uploaded));  // nothing to upload again
+  const names = uploaded.categories.map(c => c.name);
+  assert.ok(names.includes("Pets") && names.includes("Gifts"));
+  assert.deepEqual(names.slice(-2), base.categories.slice(-2).map(c => c.name));
+});
+
 test("two devices stay in step through the synced file", async () => {
   let file = null, version = 0, clash = false;
   const real = globalThis.fetch;

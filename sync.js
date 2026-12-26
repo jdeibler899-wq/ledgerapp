@@ -29,11 +29,23 @@ function fields(base, mine, theirs, joining) {
   }
   return out;
 }
+// The synced copy sets the order, so a device never uploads only to reorder it. What it lacks goes in where this
+// device has it.
+function order(mine, theirs) {
+  const out = [...theirs], seen = new Set(out);
+  for (let i = mine.length - 1; i >= 0; i--) {
+    if (seen.has(mine[i])) continue;
+    const next = out.indexOf(mine[i + 1]);
+    out.splice(next < 0 ? out.length : next, 0, mine[i]);
+    seen.add(mine[i]);
+  }
+  return out;
+}
 // Lists of things with an identity: something deleted on one side stays deleted unless the other side changed it.
 function list(base = [], mine = [], theirs = [], key, joining) {
   const index = l => new Map(l.map(x => [x[key], x]));
   const b = index(base), m = index(mine), t = index(theirs), out = [];
-  for (const k of new Set([...m.keys(), ...t.keys()])) {
+  for (const k of order([...m.keys()], [...t.keys()])) {
     const a = m.get(k), z = t.get(k), was = b.get(k);
     if (a && z) out.push(fields(was, a, z, joining));
     else if (!was || !same(a || z, was)) out.push(a || z);
@@ -42,7 +54,7 @@ function list(base = [], mine = [], theirs = [], key, joining) {
 }
 function set(base = [], mine = [], theirs = []) {
   const b = new Set(base), m = new Set(mine), t = new Set(theirs);
-  return [...new Set([...mine, ...theirs])].filter(v => (m.has(v) && t.has(v)) || !b.has(v));
+  return order(mine, theirs).filter(v => (m.has(v) && t.has(v)) || !b.has(v));
 }
 function table(base = {}, mine = {}, theirs = {}, joining) {
   const out = {};

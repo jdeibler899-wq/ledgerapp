@@ -12,7 +12,7 @@ export function monthBars(months, selected) {
 
 // Lines over equal steps. series: {name, values, cls}; a shorter series just stops early.
 export function lines(series, labels, title, ticks) {
-  const n = Math.max(2, ...series.map(s => s.values.length));
+  const n = Math.max(2, labels.length, ...series.map(s => s.values.length));
   const all = series.flatMap(s => s.values), max = Math.max(1, ...all), min = Math.min(0, ...all);
   const x = i => i / (n - 1) * 100, y = v => 38 - (v - min) / (max - min) * 36;
   const path = v => v.map((val, i) => `${i ? "L" : "M"}${x(i).toFixed(2)} ${y(val).toFixed(2)}`).join("");
