@@ -18,8 +18,8 @@ export function lines(series, labels, title, ticks) {
   const path = v => v.map((val, i) => `${i ? "L" : "M"}${x(i).toFixed(2)} ${y(val).toFixed(2)}`).join("");
   const main = series[0];
   return `<div class="plot"><svg viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="${esc(title)}">
-    ${main.values.length > 1 ? `<path class="area" d="${path(main.values)}L${x(main.values.length - 1).toFixed(2)} 40L0 40Z"/>` : ""}
     ${[...series].reverse().map(s => `<path class="line ${s.cls}" d="${path(s.values)}"/>`).join("")}</svg>
+    ${series.filter(s => s.values.length === 1).map(s => `<i class="point ${s.cls}" style="left:${x(0)}%;top:${y(s.values[0]) / 40 * 100}%"></i>`).join("")}
     <div class="hits">${Array.from({ length: n }, (_, i) => `<span data-tip="${esc(labels[i] ?? "")}${series.map(s => i < s.values.length ? `\n${esc(s.name)} ${usd(s.values[i], false)}` : "").join("")}"></span>`).join("")}</div></div>
     <div class="ticks">${ticks.map(t => `<span>${esc(t)}</span>`).join("")}</div>
     ${series.length > 1 ? `<div class="keys">${series.map(s => `<span><i class="${s.cls}"></i>${esc(s.name)}</span>`).join("")}</div>` : ""}`;

@@ -5,8 +5,8 @@ A personal budget web app that installs on a phone or computer. It has no server
 encrypted with your passcode.
 
 ## Screens
-**Home** is a board of panels: "Arrange my board" moves, resizes and hides them, and the layout is saved with your data.
-**Recurring** lists bills and subscriptions it finds in your purchases; add, correct or remove any of them.
+**Home** is a board of panels: "Edit layout" moves, resizes and hides them, and the layout is saved with your data.
+**Recurring** lists bills and subscriptions it finds in your purchases; click a row to correct or remove it, or add your own.
 **Trends** graphs income and spending over a range you pick; tap a column or a category to look inside.
 **Activity** is a table: sort by any column, filter by account or category, and tick rows to change many at once.
 
@@ -27,7 +27,7 @@ balances are the bank's own figures. Loans and cards you type in go down as paym
 you entered the balance; interest is estimated from the rate. If someone else paid a card, tap "Someone else paid" on the
 payment (or on the Cards panel): it lowers what is owed without counting as your money.
 
-**A second device:** Accounts > Save a backup on the first, then Restore a backup on the second. Each device then
+**A second device:** Accounts > Save backup on the first, then Restore backup on the second. Each device then
 gets bank data on its own. Edits (categories, goals, car values) do not sync; move them with a new backup.
 
 On iPhone, use the installed app for your real data: it keeps storage separate from Safari.
