@@ -83,9 +83,10 @@ async function start() {
   if (await vault.loadBox()) {
     gate(`<form data-form="unlock"><label class="f">Passcode<input name="passcode" type="password" required autocomplete="current-password"></label><div class="actions"><button type="button" data-act="erase">Erase and start over</button><button class="primary">Unlock</button></div></form>`);
   } else {
-    gate(`<p class="sub">A forgotten passcode cannot be recovered.</p>
+    gate(`<div class="bring"><p>Already use this on another device?</p><button data-act="restore" data-tip="On that device, open Accounts and press Save backup">Restore backup</button></div>
+      <p class="sub">A forgotten passcode cannot be recovered.</p>
       <form data-form="create"><label class="f">New passcode<input name="passcode" type="password" required minlength="8" autocomplete="new-password" title="8 or more characters"></label><label class="f">Repeat passcode<input name="again" type="password" required autocomplete="new-password"></label><div class="actions"><button class="primary">Create passcode</button></div></form>
-      <div class="actions"><button data-act="restore">Restore backup</button><button data-act="demo">View sample data</button></div>`);
+      <div class="actions"><button data-act="demo">View sample data</button></div>`);
   }
 }
 const forms = {

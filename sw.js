@@ -1,5 +1,5 @@
 // Keeps the app's own files for offline use. Bank requests are never cached.
-const CACHE = "ledger-v6";
+const CACHE = "ledger-v7";
 const FILES = ["./", "index.html", "style.css", "app.js", "charts.js", "core.js", "simplefin.js", "vault.js", "sample.js", "manifest.webmanifest", "favicon.svg", "icon-180.png", "icon-192.png", "icon-512.png",
   "fonts/ibm-plex-sans-latin-400-normal.woff2", "fonts/ibm-plex-sans-latin-500-normal.woff2", "fonts/ibm-plex-sans-latin-600-normal.woff2"];
 self.addEventListener("install", e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
