@@ -323,6 +323,8 @@ const dueTip = date => {
   const days = core.daysBetween(today(), date);
   return days > 1 ? `In ${days} days` : days < 0 ? "Expected, not seen yet" : "";
 };
+// On the row of any money that can pay you back.
+const repayButton = t => `<button class="chip other ${S.links.has(t.id) ? "on" : ""}" data-act="repay" data-id="${esc(t.id)}">Reimbursement</button>`;
 // Recurring expenses and loan or card due dates, soonest first, without listing a loan payment twice.
 function upcoming(days) {
   const end = core.addDays(today(), days);
@@ -438,7 +440,7 @@ const widgets = {
     const list = month.filter(t => !ui.boardCat || partsOf(t).some(p => p.category === ui.boardCat && p.mine && p.cents));
     return capped("tx", list, 8, t => `<div class="brow click ${t.other ? "theirs" : ""}" data-row="quick" data-tx="${esc(t.id)}" data-id="${esc(t.id)}"><span class="when">${shortDay(t.date)}</span>
       <button class="name" data-act="quick" data-id="${esc(t.id)}">${esc(t.name)}${tags(t)}</button>${catButton(t)}
-      <span class="theirsbtn">${canShare(t) ? `<button class="chip ${t.other ? "on" : ""}" data-act="whose" data-id="${esc(t.id)}" data-share="${t.other ? 100 : 0}" aria-pressed="${!!t.other}">Not mine</button>` : ""}</span>${amount(t)}</div>`) || none("No transactions this month.");
+      <span class="theirsbtn">${core.canRepay(data, t) ? repayButton(t) : canShare(t) ? `<button class="chip ${t.other ? "on" : ""}" data-act="whose" data-id="${esc(t.id)}" data-share="${t.other ? 100 : 0}" aria-pressed="${!!t.other}">Not mine</button>` : ""}</span>${amount(t)}</div>`) || none("No transactions this month.");
   },
   months() {
     const months = allMonths().slice(0, 6).reverse().map(m => ({ ...core.summary(data, m), key: m }));
@@ -477,7 +479,7 @@ function sheetRow(t) {
     <span class="when">${shortDay(t.date)}</span>
     <button class="name" data-act="quick" data-id="${esc(t.id)}">${esc(t.name)}${tags(t)}</button>
     <span class="from" title="${esc(acctName(t.account_id))}">${esc(acctName(t.account_id))}</span>${catButton(t)}
-    <span class="whose">${core.isCardPayment(data, t) ? otherButton(t) : canShare(t) ? SHARES.map(([v, l]) => `<button class="${now === v ? "on" : ""}" data-act="whose" data-id="${esc(t.id)}" data-share="${v}" aria-pressed="${now === v}">${l}</button>`).join("") + (now === null ? `<em class="tag">Split</em>` : "") : ""}</span>
+    <span class="whose">${core.canRepay(data, t) ? repayButton(t) : core.isCardPayment(data, t) ? otherButton(t) : canShare(t) ? SHARES.map(([v, l]) => `<button class="${now === v ? "on" : ""}" data-act="whose" data-id="${esc(t.id)}" data-share="${v}" aria-pressed="${now === v}">${l}</button>`).join("") + (now === null ? `<em class="tag">Split</em>` : "") : ""}</span>
     ${amount(t)}</div>`;
 }
 
@@ -937,6 +939,10 @@ const actions = {
     await undoable("Rule deleted", () => core.actions.forget(data, { match: el.dataset.match }));
   },
   card(el) { anchor = el.getBoundingClientRect(); cardMenu(el.dataset.id); },
+  repay(el) {
+    anchor = el.getBoundingClientRect();
+    S.links.has(el.dataset.id) ? quickMenu(el.dataset.id) : repayMenu(el.dataset.id);
+  },
   quick(el) { anchor = (el.querySelector(".name") || el).getBoundingClientRect(); quickMenu(el.dataset.id); },
   catMenu(el) { anchor = el.getBoundingClientRect(); catMenu(el.dataset.id); },
   bulkCat(el) { anchor = el.getBoundingClientRect(); catMenu(null); },

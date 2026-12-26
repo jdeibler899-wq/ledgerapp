@@ -129,7 +129,11 @@ export const mineCents = (t, off) => parts(t, off).reduce((n, p) => n + (p.mine 
 const ownSpending = t => (t.amount_cents > 0 ? parts(t).reduce((n, p) => n + (p.mine && spending(p.category) ? p.cents : 0), 0) : 0);
 export const canRepay = (data, t) => {
   const a = data.accounts.find(x => x.id === t.account_id);
-  return t.amount_cents < 0 && !t.byOther && (a ? !DEBT.includes(a.type) : t.account_id === "cash");
+  if (t.amount_cents >= 0 || t.byOther) return false;
+  if (!a) return t.account_id === "cash";
+  // A card takes credits, such as a statement credit, but never a payment toward it.
+  if (a.type === "credit") return t.category !== "Transfer" && !/payment|autopay|thank you|pymt|epay/i.test(t.name);
+  return !DEBT.includes(a.type);
 };
 
 // back: transaction id -> cents taken out of it (purchases and deposits). links: deposit id -> [{tx, cents}].

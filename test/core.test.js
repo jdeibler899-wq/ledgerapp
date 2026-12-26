@@ -281,3 +281,16 @@ test("a partial payback of a split purchase comes out of your share only", () =>
   assert.equal(core.summary(d, "2026-12").spent_cents, 0);
   assert.equal(core.summary(d, "2026-12").others.Alex, 4000);
 });
+
+test("a card credit can pay back a purchase, a card payment cannot", () => {
+  const d = core.emptyData();
+  core.actions.account(d, { id: "c", name: "Card", type: "credit", balance: "500" });
+  const add = (name, amount, category) => { core.actions.transaction(d, { account_id: "c", date: "2026-12-05", name, amount, category }); return d.transactions.at(-1); };
+  const dinner = add("Dinner", "90", "Dining"), credit = add("Resy credit", "-50", "Other"), paid = add("Payment thank you", "-200", "Transfer");
+  assert.equal(core.canRepay(d, paid), false);
+  core.actions.reimburse(d, { id: credit.id, tx: dinner.id });
+  const s = core.summary(d, "2026-12");
+  assert.equal(s.spent_cents, 4000);  // counted once, not twice
+  assert.equal(s.income_cents, 0);
+  assert.equal(s.categories.find(c => c.category === "Dining").spent_cents, 4000);
+});
