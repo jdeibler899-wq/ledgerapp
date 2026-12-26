@@ -127,7 +127,10 @@ export const mineCents = (t, off) => parts(t, off).reduce((n, p) => n + (p.mine 
 // Money in can pay you back for purchases: deposit.reimburses = [{ tx, amount }]. Bank figures never change.
 // The purchase counts that much less spending, and that much of the deposit is not income.
 const ownSpending = t => (t.amount_cents > 0 ? parts(t).reduce((n, p) => n + (p.mine && spending(p.category) ? p.cents : 0), 0) : 0);
-export const canRepay = (data, t) => t.amount_cents < 0 && !t.byOther && !DEBT.includes(data.accounts.find(a => a.id === t.account_id)?.type);
+export const canRepay = (data, t) => {
+  const a = data.accounts.find(x => x.id === t.account_id);
+  return t.amount_cents < 0 && !t.byOther && (a ? !DEBT.includes(a.type) : t.account_id === "cash");
+};
 
 // back: transaction id -> cents taken out of it (purchases and deposits). links: deposit id -> [{tx, cents}].
 export function reimbursements(data) {
